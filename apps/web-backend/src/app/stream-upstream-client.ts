@@ -12,6 +12,7 @@ import {
 import { isIP, type LookupFunction } from 'node:net';
 import { checkServerIdentity } from 'node:tls';
 import {
+    isPublicAddress,
     type ProviderUrlError,
     type ProviderUrlPolicy,
     validateProviderUrl,
@@ -31,6 +32,7 @@ const CROSS_ORIGIN_STRIPPED_HEADERS = new Set([
 export interface OpenedUpstreamStream {
     readonly response: IncomingMessage;
     readonly finalUrl: URL;
+    readonly allowPrivateNetworkTargets: boolean;
     readonly destroy: () => void;
 }
 
@@ -40,7 +42,9 @@ export class StreamPolicyError extends Error {
     }
 }
 
-export function isStreamPolicyError(error: unknown): error is StreamPolicyError {
+export function isStreamPolicyError(
+    error: unknown
+): error is StreamPolicyError {
     return error instanceof StreamPolicyError;
 }
 
@@ -55,13 +59,32 @@ export async function openValidatedStream(options: {
     let currentUrl = options.initialUrl.href;
     let headers = { ...options.headers };
     const visited = new Set<string>();
+    let policy = options.policy;
 
     for (let redirects = 0; ; redirects++) {
         options.signal.throwIfAborted();
-        const target = await validateProviderUrl(currentUrl, options.policy);
+        const target = await validateProviderUrl(
+            currentUrl,
+            policy,
+            options.signal
+        );
         options.signal.throwIfAborted();
         if ('message' in target) {
             throw new StreamPolicyError(target);
+        }
+
+        if (
+            policy.allowPrivateNetworkTargets &&
+            target.addresses.some(isPublicAddress)
+        ) {
+            policy = { ...policy, allowPrivateNetworkTargets: false };
+            if (!target.addresses.every(isPublicAddress)) {
+                throw new StreamPolicyError({
+                    message:
+                        'Provider URL points to a private or local network address',
+                    status: 400,
+                });
+            }
         }
 
         const dedupeUrl = new URL(target.url.href);
@@ -88,6 +111,7 @@ export async function openValidatedStream(options: {
             return {
                 response: hop.response,
                 finalUrl: target.url,
+                allowPrivateNetworkTargets: policy.allowPrivateNetworkTargets,
                 destroy: hop.destroy,
             };
         }
@@ -122,8 +146,9 @@ export async function openValidatedStream(options: {
             headers = Object.fromEntries(
                 Object.entries(headers).filter(
                     ([name]) =>
-                        !CROSS_ORIGIN_STRIPPED_HEADERS.has(name.toLowerCase()) &&
-                        name.toLowerCase() !== 'host'
+                        !CROSS_ORIGIN_STRIPPED_HEADERS.has(
+                            name.toLowerCase()
+                        ) && name.toLowerCase() !== 'host'
                 )
             );
         }
@@ -328,30 +353,38 @@ function openSingleHop(options: {
             );
         };
 
-        const request: ClientRequest = (secure ? httpsRequest : httpRequest)(
-            {
-                method: options.method,
-                hostname: 'provider.invalid',
-                port,
-                path: options.targetUrl.pathname + options.targetUrl.search,
-                agent,
-                headers: {
-                    ...options.headers,
-                    Host: options.targetUrl.host,
-                    'Accept-Encoding': 'identity',
+        let request: ClientRequest;
+        try {
+            request = (secure ? httpsRequest : httpRequest)(
+                {
+                    method: options.method,
+                    hostname: 'provider.invalid',
+                    port,
+                    path: options.targetUrl.pathname + options.targetUrl.search,
+                    agent,
+                    headers: {
+                        ...options.headers,
+                        Host: options.targetUrl.host,
+                        'Accept-Encoding': 'identity',
+                    },
                 },
-            },
-            (response) => {
-                if (settled) {
-                    response.destroy();
-                    return;
+                (response) => {
+                    if (settled) {
+                        response.destroy();
+                        return;
+                    }
+                    settled = true;
+                    clearTimeout(timer);
+                    options.signal.removeEventListener('abort', onAbort);
+                    activeResponse = response;
+                    resolve({ response, destroy: destroyAll });
                 }
-                settled = true;
-                clearTimeout(timer);
-                activeResponse = response;
-                resolve({ response, destroy: destroyAll });
-            }
-        );
+            );
+        } catch (error) {
+            agent.destroy();
+            reject(error);
+            return;
+        }
 
         const timer = setTimeout(() => {
             fail(

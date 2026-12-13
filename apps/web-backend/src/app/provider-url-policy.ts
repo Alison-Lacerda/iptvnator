@@ -33,7 +33,8 @@ export async function resolveHostname(
 
 export async function validateProviderUrl(
     rawUrl: string,
-    policy: ProviderUrlPolicy
+    policy: ProviderUrlPolicy,
+    signal?: AbortSignal
 ): Promise<ValidatedProviderTarget | ProviderUrlError> {
     let url: URL;
     try {
@@ -54,12 +55,9 @@ export async function validateProviderUrl(
         };
     }
     const hostname = url.hostname.replace(/^\[|\]$/g, '').toLowerCase();
-    const local = hostname.replace(/\.$/, '');
     if (
         !policy.allowPrivateNetworkTargets &&
-        (local === 'localhost' ||
-            local.endsWith('.localhost') ||
-            (isIP(hostname) !== 0 && !isPublicAddress(hostname)))
+        isPrivateProviderHostname(hostname)
     ) {
         return privateAddressError();
     }
@@ -67,8 +65,14 @@ export async function validateProviderUrl(
     try {
         addresses = isIP(hostname)
             ? [hostname]
-            : await policy.resolveHostname(hostname);
+            : await resolveWithDeadline(hostname, policy, signal);
     } catch (lookupError) {
+        if (signal?.aborted) {
+            return {
+                message: 'Provider URL validation timed out',
+                status: 504,
+            };
+        }
         return {
             message: 'Provider URL host could not be resolved',
             status: 400,
@@ -90,6 +94,29 @@ export async function validateProviderUrl(
         return privateAddressError();
     }
     return { url, addresses: [...addresses] };
+}
+
+async function resolveWithDeadline(
+    hostname: string,
+    policy: ProviderUrlPolicy,
+    signal?: AbortSignal
+): Promise<readonly string[]> {
+    if (!signal) return policy.resolveHostname(hostname);
+    signal.throwIfAborted();
+
+    let cancel!: () => void;
+    const interrupted = new Promise<never>((_resolve, reject) => {
+        cancel = () => reject(signal.reason);
+        signal.addEventListener('abort', cancel, { once: true });
+    });
+    try {
+        return await Promise.race([
+            policy.resolveHostname(hostname),
+            interrupted,
+        ]);
+    } finally {
+        signal.removeEventListener('abort', cancel);
+    }
 }
 
 function privateAddressError(): ProviderUrlError {
@@ -131,7 +158,17 @@ for (const [network, prefix] of [
 const mappedV4 = new BlockList();
 mappedV4.addSubnet('::ffff:0:0', 96, 'ipv6');
 
-function isPublicAddress(address: string): boolean {
+export function isPrivateProviderHostname(hostname: string): boolean {
+    const literal = hostname.replace(/^\[|\]$/g, '').toLowerCase();
+    const local = literal.replace(/\.$/, '');
+    return (
+        local === 'localhost' ||
+        local.endsWith('.localhost') ||
+        (isIP(literal) !== 0 && !isPublicAddress(literal))
+    );
+}
+
+export function isPublicAddress(address: string): boolean {
     if (isIP(address) === 4) return !blockedV4.check(address, 'ipv4');
     // Node BlockList handles IPv4-mapped IPv6 in both dotted and hex forms.
     if (mappedV4.check(address, 'ipv6'))

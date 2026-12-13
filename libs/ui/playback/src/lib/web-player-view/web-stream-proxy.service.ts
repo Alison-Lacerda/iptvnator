@@ -5,6 +5,8 @@ import { firstValueFrom } from 'rxjs';
 
 const STREAM_PROXY_CACHE_TTL_MS = 10 * 60_000;
 const STREAM_PROXY_CACHE_MAX_ENTRIES = 128;
+const STREAM_PATH =
+    /^\/stream\/[A-Za-z0-9_-]{24,64}\/media(?:\.[a-z0-9]{1,8})?$/;
 
 interface StreamTargetRegistrationResponse {
     readonly streamId: string;
@@ -90,7 +92,7 @@ export class WebStreamProxyService {
     ): Promise<string> | null {
         const context =
             options.runtimeContext ?? readStreamProxyRuntimeContext();
-        if (!this.http || !shouldProxyHttpStream(playback.streamUrl, context)) {
+        if (!shouldProxyHttpStream(playback.streamUrl, context)) {
             return null;
         }
 
@@ -109,27 +111,29 @@ export class WebStreamProxyService {
         }
 
         const backendBase = normalizeBackendBase(context.backendUrl);
+        const registerUrl = `${backendBase}/stream-targets`;
+        const backend = parseBackendUrl(registerUrl, context.pageHref);
+        if (!this.http || backend?.protocol !== 'https:') {
+            return Promise.reject(
+                new Error('HTTPS media proxy is unavailable')
+            );
+        }
         return firstValueFrom(
-            this.http.post<StreamTargetRegistrationResponse>(
-                `${backendBase}/stream-targets`,
-                {
-                    url: playback.streamUrl,
-                    ...(Object.keys(headers).length > 0 ? { headers } : {}),
-                }
-            )
-        )
-            .then((response) => {
-                if (!response?.path || !response.path.startsWith('/stream/')) {
-                    return playback.streamUrl;
-                }
-                const proxiedUrl = new URL(
-                    `${backendBase}${response.path}`,
-                    context.pageHref
-                ).href;
-                this.remember(cacheKey, proxiedUrl, now);
-                return proxiedUrl;
+            this.http.post<StreamTargetRegistrationResponse>(registerUrl, {
+                url: playback.streamUrl,
+                ...(Object.keys(headers).length > 0 ? { headers } : {}),
             })
-            .catch(() => playback.streamUrl);
+        ).then((response) => {
+            if (!response?.path || !STREAM_PATH.test(response.path)) {
+                throw new Error('Invalid media proxy playback URL');
+            }
+            const proxiedUrl = new URL(
+                `${backendBase}${response.path}`,
+                context.pageHref
+            ).href;
+            this.remember(cacheKey, proxiedUrl, now);
+            return proxiedUrl;
+        });
     }
 
     private remember(key: string, url: string, now: number): void {
@@ -163,8 +167,7 @@ function extractSafePlaybackHeaders(
     const headers: Record<string, string> = {};
     const userAgent =
         playback.userAgent ?? findHeader(playback.headers, 'user-agent');
-    const referer =
-        playback.referer ?? findHeader(playback.headers, 'referer');
+    const referer = playback.referer ?? findHeader(playback.headers, 'referer');
     const origin = playback.origin ?? findHeader(playback.headers, 'origin');
     if (userAgent) headers['User-Agent'] = userAgent;
     if (referer) headers['Referer'] = referer;
@@ -190,4 +193,12 @@ function buildCacheKey(
     headers: Record<string, string>
 ): string {
     return `${streamUrl}\0${headers['User-Agent'] ?? ''}\0${headers['Referer'] ?? ''}\0${headers['Origin'] ?? ''}`;
+}
+
+function parseBackendUrl(url: string, pageHref: string): URL | null {
+    try {
+        return new URL(url, pageHref);
+    } catch {
+        return null;
+    }
 }

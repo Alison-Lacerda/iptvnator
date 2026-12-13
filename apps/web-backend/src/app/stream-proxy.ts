@@ -1,12 +1,15 @@
 import type { IncomingMessage } from 'node:http';
+import { pipeline } from 'node:stream';
 import express, {
     type Express,
     type Request,
     type RequestHandler,
     type Response,
 } from 'express';
+import { limitConcurrentStreams, streamRateLimit } from './stream-admission';
 import { logProviderRequestFailure } from './provider-error';
 import {
+    isPublicAddress,
     type ProviderUrlPolicy,
     providerUrlErrorBody,
     validateProviderUrl,
@@ -28,10 +31,18 @@ import {
     readRemainingBytes,
 } from './stream-upstream-client';
 
-export { StreamTargetRegistry, type StreamProxyHeaders } from './stream-target-registry';
+export {
+    StreamTargetRegistry,
+    type StreamProxyHeaders,
+} from './stream-target-registry';
 
 const HEADER_TIMEOUT_MS = 20_000;
-const MAX_HLS_MANIFEST_BYTES = 2 * 1024 * 1024;
+const STREAM_OPEN_DEADLINE_MS = 30_000;
+const HLS_BODY_DEADLINE_MS = 20_000;
+const UPSTREAM_IDLE_TIMEOUT_MS = 60_000;
+const MAX_HLS_MANIFEST_BYTES = 512 * 1024;
+const ACTIVE_CONTENT_TYPE =
+    /^(?:text\/(?:html|xml|css)|application\/(?:xhtml\+xml|xml)|image\/svg\+xml|(?:text|application)\/(?:x-)?(?:javascript|ecmascript))(?:\s*;|$)/i;
 const HLS_SNIFF_MIN_BYTES = 16;
 const MAX_RANGE_HEADER_LENGTH = 256;
 
@@ -58,11 +69,22 @@ export function mountStreamProxy(
     const streamTargets = options.streamTargets ?? new StreamTargetRegistry();
     const headerTimeoutMs = options.headerTimeoutMs ?? HEADER_TIMEOUT_MS;
 
+    const admitRequest = limitConcurrentStreams();
+    const prepareResponse: RequestHandler = (_req, res, next) => {
+        applySecurityHeaders(res);
+        next();
+    };
+    const registrationLimit = streamRateLimit(120);
+    const playbackLimit = streamRateLimit(1800);
+
     app.options('/stream-targets', options.corsMiddleware);
     app.post(
         '/stream-targets',
         options.corsMiddleware,
+        prepareResponse,
+        registrationLimit,
         express.json({ limit: '16kb' }),
+        admitRequest,
         async (req, res) => {
             const parsed = parseStreamTargetRequestBody(req.body);
             if (!parsed) {
@@ -72,7 +94,8 @@ export function mountStreamProxy(
 
             const validation = await validateProviderUrl(
                 parsed.url,
-                options.policy
+                options.policy,
+                AbortSignal.timeout(STREAM_OPEN_DEADLINE_MS)
             );
             if ('message' in validation) {
                 res.status(validation.status).json(
@@ -83,7 +106,11 @@ export function mountStreamProxy(
 
             const streamId = streamTargets.register(
                 validation.url,
-                parsed.headers
+                parsed.headers,
+                options.policy.allowPrivateNetworkTargets &&
+                    validation.addresses.every(
+                        (address) => !isPublicAddress(address)
+                    )
             );
             const filename = extractSafeMediaFilename(validation.url);
             res.json({
@@ -120,8 +147,15 @@ export function mountStreamProxy(
                 initialUrl: entry.url,
                 method,
                 headers: requestHeaders,
-                policy: options.policy,
-                signal: controller.signal,
+                policy: {
+                    ...options.policy,
+                    allowPrivateNetworkTargets:
+                        entry.allowPrivateNetworkTargets,
+                },
+                signal: AbortSignal.any([
+                    controller.signal,
+                    AbortSignal.timeout(STREAM_OPEN_DEADLINE_MS),
+                ]),
                 headerTimeoutMs,
             });
 
@@ -131,7 +165,6 @@ export function mountStreamProxy(
             }
 
             const upstreamStatus = opened.response.statusCode ?? 502;
-            applySecurityHeaders(res);
 
             if (upstreamStatus >= 400) {
                 opened.destroy();
@@ -165,6 +198,7 @@ export function mountStreamProxy(
                     res,
                     opened,
                     upstreamStatus,
+                    rootId: entry.rootId,
                     originUrl: entry.url,
                     originHeaders: entry.headers,
                     streamTargets,
@@ -205,12 +239,16 @@ export function mountStreamProxy(
         }
     };
 
-    app.options('/stream/:streamId', options.corsMiddleware);
-    app.options('/stream/:streamId/:filename', options.corsMiddleware);
-    app.get('/stream/:streamId', options.corsMiddleware, handleStream);
-    app.get('/stream/:streamId/:filename', options.corsMiddleware, handleStream);
-    app.head('/stream/:streamId', options.corsMiddleware, handleStream);
-    app.head('/stream/:streamId/:filename', options.corsMiddleware, handleStream);
+    const paths = ['/stream/:streamId', '/stream/:streamId/:filename'];
+    app.options(paths, options.corsMiddleware);
+    app.get(
+        paths,
+        options.corsMiddleware,
+        prepareResponse,
+        playbackLimit,
+        admitRequest,
+        handleStream
+    );
 
     return streamTargets;
 }
@@ -220,18 +258,24 @@ async function respondPossibleHlsStream(options: {
     readonly res: Response;
     readonly opened: OpenedUpstreamStream;
     readonly upstreamStatus: number;
+    readonly rootId: string;
     readonly originUrl: URL;
     readonly originHeaders: StreamProxyHeaders;
     readonly streamTargets: StreamTargetRegistry;
     readonly signal: AbortSignal;
 }): Promise<void> {
-    const { req, res, opened, upstreamStatus, signal } = options;
+    const { req, res, opened, upstreamStatus } = options;
+    const signal = AbortSignal.any([
+        options.signal,
+        AbortSignal.timeout(HLS_BODY_DEADLINE_MS),
+    ]);
     const sniffed = await peekStreamPrefix(
         opened.response,
         HLS_SNIFF_MIN_BYTES,
         signal
     );
-    if (signal.aborted || res.destroyed) {
+    signal.throwIfAborted();
+    if (res.destroyed) {
         opened.destroy();
         return;
     }
@@ -246,10 +290,12 @@ async function respondPossibleHlsStream(options: {
                   signal
               );
         opened.destroy();
-        if (signal.aborted || res.destroyed) {
-            return;
-        }
-        if (manifestBytes === null) {
+        signal.throwIfAborted();
+        if (res.destroyed) return;
+        if (
+            manifestBytes === null ||
+            manifestBytes.byteLength > MAX_HLS_MANIFEST_BYTES
+        ) {
             res.status(502).json({
                 message: 'HLS manifest exceeded maximum allowed size',
                 status: 502,
@@ -261,11 +307,21 @@ async function respondPossibleHlsStream(options: {
         const rewritten = rewriteHlsManifest({
             manifest: manifestBytes.toString('utf8'),
             baseUrl: opened.finalUrl,
+            rootId: options.rootId,
             originUrl: options.originUrl,
             originHeaders: options.originHeaders,
+            allowPrivateNetworkTargets: opened.allowPrivateNetworkTargets,
             relativePrefix,
             streamTargets: options.streamTargets,
         });
+        if (rewritten === null) {
+            res.status(502).json({
+                message:
+                    'HLS manifest contains too many or unsupported media references',
+                status: 502,
+            });
+            return;
+        }
         const payload = Buffer.from(rewritten, 'utf8');
         res.status(200)
             .set('Content-Type', 'application/vnd.apple.mpegurl; charset=utf-8')
@@ -291,23 +347,16 @@ function pipeUpstreamToResponse(
     opened: OpenedUpstreamStream,
     res: Response
 ): void {
-    const cleanup = (): void => {
-        opened.destroy();
-    };
-    res.once('close', cleanup);
-    res.once('finish', cleanup);
-    opened.response.once('error', () => {
-        cleanup();
-        if (!res.writableEnded) {
-            res.end();
-        }
+    opened.response.setTimeout(UPSTREAM_IDLE_TIMEOUT_MS, () => {
+        opened.response.destroy(new Error('Upstream media stream stalled'));
     });
-    opened.response.pipe(res);
+    pipeline(opened.response, res, () => opened.destroy());
 }
 
 function applySecurityHeaders(res: Response): void {
     res.set('Cache-Control', 'no-store');
     res.set('X-Content-Type-Options', 'nosniff');
+    res.set('Referrer-Policy', 'no-referrer');
     res.set('Content-Security-Policy', "sandbox; default-src 'none'");
     res.set(
         'Access-Control-Expose-Headers',
@@ -319,7 +368,12 @@ function forwardSafeHeaders(upstream: IncomingMessage, res: Response): void {
     for (const header of FORWARDED_RESPONSE_HEADERS) {
         const value = readFirstHeader(upstream.headers[header]);
         if (value !== undefined) {
-            res.set(header, value);
+            res.set(
+                header,
+                header === 'content-type' && ACTIVE_CONTENT_TYPE.test(value)
+                    ? 'application/octet-stream'
+                    : value
+            );
         }
     }
 }

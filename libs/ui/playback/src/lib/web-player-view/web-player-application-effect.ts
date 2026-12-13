@@ -4,6 +4,12 @@ import {
     type Signal,
     type WritableSignal,
 } from '@angular/core';
+import {
+    createPlaybackDiagnostic,
+    createPlaybackSourceMetadata,
+    PlaybackDiagnosticCode,
+    PlaybackDiagnosticSource,
+} from '@iptvnator/playback/util';
 import type { Channel, VideoPlayer } from '@iptvnator/shared/interfaces';
 import type { VideoPlayerOptions } from '../vjs-player/vjs-player.types';
 import type { PlaybackRecoverySession } from './playback-recovery-session';
@@ -49,6 +55,20 @@ export function bindWebPlayerApplication(options: {
             (next) => {
                 channel.set(next.channel);
                 vjsOptions.set(next.vjsOptions);
+            },
+            (binding, httpStatus) => {
+                recovery.handlePlaybackIssue(
+                    createPlaybackDiagnostic({
+                        code: PlaybackDiagnosticCode.NetworkError,
+                        source: PlaybackDiagnosticSource.Source,
+                        metadata: createPlaybackSourceMetadata({
+                            url: playback.streamUrl,
+                            player: binding.target,
+                        }),
+                        httpStatus,
+                    }),
+                    binding
+                );
             }
         );
     });

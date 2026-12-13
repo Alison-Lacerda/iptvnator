@@ -265,7 +265,13 @@ export class AudioPlayerComponent {
                 applyAudioSource(url);
                 return;
             }
-            void proxied.then(applyAudioSource, () => applyAudioSource(url));
+            void proxied.then(applyAudioSource, () => {
+                if (loadSequence !== this.audioLoadSequence) return;
+                audio.pause();
+                audio.removeAttribute('src');
+                audio.load();
+                this.playState.set('paused');
+            });
         });
 
         effect(() => {

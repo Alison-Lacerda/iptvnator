@@ -1013,6 +1013,23 @@ these limitations explicit in UI, troubleshooting, and release notes:
   playback fails, the supported browser fallback is copying the stream URL and
   opening it manually in an external player.
 
+### HTTP media in the HTTPS browser app
+
+The HTTPS browser player registers HTTP media using `POST /stream-targets`.
+The server returns a temporary playback path served from `GET /stream/:id`.
+The server forwards media without transcoding, supports byte ranges and
+rewrites HLS playlist references. The player reports an error if it cannot
+register the stream.
+
+Registration uses the configured server access guard. Protect the deployment
+with HTTPS and authentication. Keep the stream paths out of reverse-proxy
+logs, as they act as playback credentials. Capabilities expire after 30
+minutes idle or 12 hours total. They and the bounded HLS cache live in memory.
+The media proxy verifies each redirect and playlist target and restricts a
+public source to public addresses, including when LAN sources are enabled.
+
+### Provider networking
+
 Provider URLs are registered before proxy calls so the proxy endpoints do not
 accept raw target URLs in query strings. Registration validates the target URL
 before any outbound request:

@@ -1,3 +1,4 @@
+import { HttpErrorResponse } from '@angular/common/http';
 import { untracked } from '@angular/core';
 import type {
     ResolvedPortalPlayback,
@@ -44,7 +45,8 @@ export class WebPlayerApplicationHandoffCoordinator {
         selectedPlayer: VideoPlayer,
         token: WebPlayerApplicationToken,
         currentToken: () => WebPlayerApplicationToken,
-        accept: (handoff: WebPlayerApplicationHandoff) => void
+        accept: (handoff: WebPlayerApplicationHandoff) => void,
+        rejectProxy: (binding: PlaybackBinding, httpStatus?: number) => void
     ): void {
         const target = toInlinePlaybackPlayer(selectedPlayer);
         if (target === null) {
@@ -99,7 +101,7 @@ export class WebPlayerApplicationHandoffCoordinator {
                         acceptSource(proxiedUrl);
                     }
                 },
-                () => {
+                (error: unknown) => {
                     if (
                         this.ownsCurrentApplication(
                             binding,
@@ -107,7 +109,13 @@ export class WebPlayerApplicationHandoffCoordinator {
                             currentToken
                         )
                     ) {
-                        acceptSource(playback.streamUrl);
+                        rejectProxy(
+                            binding,
+                            error instanceof HttpErrorResponse &&
+                                error.status > 0
+                                ? error.status
+                                : undefined
+                        );
                     }
                 }
             );

@@ -122,7 +122,7 @@ describe('WebStreamProxyService', () => {
         );
     });
 
-    it('falls back to the original stream URL if registration fails', async () => {
+    it('rejects a failed registration without handing the HTTP URL to the player', async () => {
         const pending = service.resolve(
             { streamUrl: 'http://provider.example/live/1.m3u8' },
             { runtimeContext: HTTPS_PWA_CONTEXT }
@@ -130,8 +130,6 @@ describe('WebStreamProxyService', () => {
         const req = httpMock.expectOne('/api/stream-targets');
         req.flush('error', { status: 500, statusText: 'Server Error' });
 
-        await expect(pending).resolves.toBe(
-            'http://provider.example/live/1.m3u8'
-        );
+        await expect(pending).rejects.toMatchObject({ status: 500 });
     });
 });

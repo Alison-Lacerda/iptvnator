@@ -1,6 +1,10 @@
-import { randomBytes } from 'node:crypto';
+import { createHmac, randomBytes } from 'node:crypto';
+import { isPrivateProviderHostname } from './provider-url-policy';
 
 const MAX_HEADER_VALUE_LENGTH = 1024;
+const MAX_HLS_REFERENCES = 2048;
+const MAX_HLS_URI_LENGTH = 4096;
+const HLS_URI_ATTRIBUTE = /URI="([^"]+)"/g;
 
 const ALLOWED_EXTENSIONS = new Set([
     'mp4',
@@ -26,109 +30,115 @@ export interface StreamProxyHeaders {
     readonly origin?: string;
 }
 
-interface StreamTargetEntry {
+interface StreamTarget {
     readonly url: URL;
     readonly headers: StreamProxyHeaders;
-    readonly key: string;
-    readonly usedAt: number;
+    readonly allowPrivateNetworkTargets: boolean;
+}
+
+interface RootTarget {
+    readonly target: StreamTarget;
+    readonly createdAt: number;
+    usedAt: number;
+}
+
+interface ChildTarget {
+    readonly target: StreamTarget;
+    readonly rootId: string;
 }
 
 interface StreamTargetRegistryOptions {
-    readonly capacity?: number;
     readonly ttlMs?: number;
+    readonly maxAgeMs?: number;
     readonly now?: () => number;
-    readonly generateId?: () => string;
 }
 
 /**
- * Capability-token LRU registry for proxied media streams.
- *
- * IDs are cryptographically random (192 bits) because browser `<video>`
- * elements cannot send `Authorization` headers on `GET /stream/:streamId`.
- * Registration stays behind `createAccessGuard`.
+ * Browser media elements use short-lived capabilities in place of Authorization.
+ * Children share their root's expiry and have a separate, bounded cache.
  */
 export class StreamTargetRegistry {
-    private readonly entries = new Map<string, StreamTargetEntry>();
-    private readonly idByKey = new Map<string, string>();
-    private readonly capacity: number;
+    private readonly roots = new Map<string, RootTarget>();
+    private readonly children = new Map<string, ChildTarget>();
+    private readonly childKey = randomBytes(32);
     private readonly ttlMs: number;
+    private readonly maxAgeMs: number;
     private readonly now: () => number;
-    private readonly generateId: () => string;
 
     constructor(options: StreamTargetRegistryOptions = {}) {
-        this.capacity = options.capacity ?? 4096;
-        this.ttlMs = options.ttlMs ?? 6 * 60 * 60_000;
+        this.ttlMs = options.ttlMs ?? 30 * 60_000;
+        this.maxAgeMs = options.maxAgeMs ?? 12 * 60 * 60_000;
         this.now = options.now ?? Date.now;
-        this.generateId =
-            options.generateId ??
-            (() => randomBytes(24).toString('base64url'));
     }
 
-    register(url: URL, headers: StreamProxyHeaders = {}): string {
+    register(
+        url: URL,
+        headers: StreamProxyHeaders,
+        allowPrivateNetworkTargets: boolean
+    ): string {
         const now = this.now();
-        this.pruneExpired(now);
-
-        const normalizedHeaders = normalizeStreamHeaders(headers);
-        const key = buildRegistryKey(url, normalizedHeaders);
-        const existingId = this.idByKey.get(key);
-        if (existingId) {
-            const existing = this.entries.get(existingId);
-            if (existing && now - existing.usedAt < this.ttlMs) {
-                this.entries.delete(existingId);
-                this.entries.set(existingId, { ...existing, usedAt: now });
-                return existingId;
-            }
-            this.deleteEntry(existingId);
-        }
-
-        while (this.entries.size >= this.capacity) {
-            const oldestId = this.entries.keys().next().value;
-            if (oldestId === undefined) break;
-            this.deleteEntry(oldestId);
-        }
-
-        const id = this.generateId();
-        this.entries.set(id, {
+        const id = randomBytes(24).toString('base64url');
+        const target = {
             url,
-            headers: normalizedHeaders,
-            key,
-            usedAt: now,
-        });
-        this.idByKey.set(key, id);
+            headers: normalizeStreamHeaders(headers),
+            allowPrivateNetworkTargets,
+        };
+        this.roots.set(id, { target, createdAt: now, usedAt: now });
+        evictOldest(this.roots, 256);
         return id;
     }
 
-    get(
-        id: string
-    ): { readonly url: URL; readonly headers: StreamProxyHeaders } | undefined {
-        const entry = this.entries.get(id);
-        if (!entry) return undefined;
+    registerChild(rootId: string, target: StreamTarget): string {
+        // Repeated live manifests reuse their own children. Independent
+        // registrations for the same station never share capabilities.
+        const id = createHmac('sha256', this.childKey)
+            .update(
+                JSON.stringify([
+                    rootId,
+                    target.url.href,
+                    target.allowPrivateNetworkTargets,
+                    target.headers.userAgent,
+                    target.headers.referer,
+                    target.headers.origin,
+                ])
+            )
+            .digest('base64url');
+        this.children.delete(id);
+        this.children.set(id, { rootId, target });
+        evictOldest(this.children, 8192);
+        return id;
+    }
+
+    get(id: string): (StreamTarget & { readonly rootId: string }) | undefined {
+        const child = this.children.get(id);
+        const rootId = child?.rootId ?? id;
+        const root = this.roots.get(rootId);
+        if (!root) return undefined;
+
         const now = this.now();
-        if (now - entry.usedAt >= this.ttlMs) {
-            this.deleteEntry(id);
+        if (
+            now - root.usedAt >= this.ttlMs ||
+            now - root.createdAt >= this.maxAgeMs
+        ) {
+            this.roots.delete(rootId);
             return undefined;
         }
-        this.entries.delete(id);
-        this.entries.set(id, { ...entry, usedAt: now });
-        return { url: entry.url, headers: entry.headers };
-    }
 
-    private pruneExpired(now: number): void {
-        for (const [id, entry] of this.entries) {
-            if (now - entry.usedAt >= this.ttlMs) {
-                this.deleteEntry(id);
-            }
+        root.usedAt = now;
+        this.roots.delete(rootId);
+        this.roots.set(rootId, root);
+        if (child) {
+            this.children.delete(id);
+            this.children.set(id, child);
         }
+        return { ...(child?.target ?? root.target), rootId };
     }
+}
 
-    private deleteEntry(id: string): void {
-        const entry = this.entries.get(id);
-        if (!entry) return;
-        this.entries.delete(id);
-        if (this.idByKey.get(entry.key) === id) {
-            this.idByKey.delete(entry.key);
-        }
-    }
+function evictOldest<T>(entries: Map<string, T>, capacity: number): void {
+    if (entries.size <= capacity) return;
+    const oldest = entries.keys().next();
+    if (!oldest.done) entries.delete(oldest.value);
 }
 
 export function extractSafeMediaFilename(url: URL): string {
@@ -146,53 +156,78 @@ export function extractSafeMediaFilename(url: URL): string {
 export function rewriteHlsManifest(options: {
     readonly manifest: string;
     readonly baseUrl: URL;
+    readonly rootId: string;
     readonly originUrl: URL;
     readonly originHeaders: StreamProxyHeaders;
+    readonly allowPrivateNetworkTargets: boolean;
     readonly relativePrefix: string;
     readonly streamTargets: StreamTargetRegistry;
-}): string {
-    const rewriteUri = (rawUri: string): string => {
-        const trimmed = rawUri.trim();
-        if (!trimmed || trimmed.startsWith('data:')) {
-            return rawUri;
+}): string | null {
+    const lines = options.manifest.split(/\r?\n/);
+    const targets = new Map<string, StreamTarget>();
+    let count = 0;
+    for (const line of lines) {
+        const trimmed = line.trim();
+        if (!trimmed) continue;
+        const references = trimmed.startsWith('#')
+            ? Array.from(line.matchAll(HLS_URI_ATTRIBUTE), (match) => match[1])
+            : [trimmed];
+        for (const rawUri of references) {
+            if (++count > MAX_HLS_REFERENCES) return null;
+            const uri = rawUri.trim();
+            if (uri.startsWith('data:') || targets.has(rawUri)) continue;
+            const url =
+                uri.length <= MAX_HLS_URI_LENGTH
+                    ? URL.parse(uri, options.baseUrl)
+                    : null;
+            if (
+                !uri ||
+                !url ||
+                (url.protocol !== 'http:' && url.protocol !== 'https:') ||
+                url.username ||
+                url.password ||
+                (!options.allowPrivateNetworkTargets &&
+                    isPrivateProviderHostname(url.hostname))
+            ) {
+                return null;
+            }
+            const { userAgent } = options.originHeaders;
+            const headers =
+                url.origin === options.originUrl.origin
+                    ? options.originHeaders
+                    : userAgent
+                      ? { userAgent }
+                      : {};
+            targets.set(rawUri, {
+                url,
+                headers,
+                allowPrivateNetworkTargets: options.allowPrivateNetworkTargets,
+            });
         }
-        let resolved: URL;
-        try {
-            resolved = new URL(trimmed, options.baseUrl);
-        } catch {
-            return rawUri;
-        }
-        if (resolved.protocol !== 'http:' && resolved.protocol !== 'https:') {
-            return rawUri;
-        }
-        if (resolved.username || resolved.password) {
-            return rawUri;
-        }
-        const childHeaders: StreamProxyHeaders =
-            resolved.origin === options.originUrl.origin
-                ? options.originHeaders
-                : options.originHeaders.userAgent
-                  ? { userAgent: options.originHeaders.userAgent }
-                  : {};
-        const childId = options.streamTargets.register(resolved, childHeaders);
-        const filename = extractSafeMediaFilename(resolved);
-        return `${options.relativePrefix}/${childId}/${filename}`;
-    };
+    }
 
-    return options.manifest
-        .split(/\r?\n/)
+    const rewritten = new Map<string, string>();
+    for (const [rawUri, target] of targets) {
+        const childId = options.streamTargets.registerChild(
+            options.rootId,
+            target
+        );
+        rewritten.set(
+            rawUri,
+            `${options.relativePrefix}/${childId}/${extractSafeMediaFilename(target.url)}`
+        );
+    }
+
+    return lines
         .map((line) => {
             const trimmed = line.trim();
-            if (!trimmed) {
-                return line;
-            }
             if (trimmed.startsWith('#')) {
-                return line.replace(
-                    /URI="([^"]+)"/g,
-                    (_match, uri: string) => `URI="${rewriteUri(uri)}"`
-                );
+                return line.replace(HLS_URI_ATTRIBUTE, (match, uri: string) => {
+                    const replacement = rewritten.get(uri);
+                    return replacement ? `URI="${replacement}"` : match;
+                });
             }
-            return rewriteUri(trimmed);
+            return rewritten.get(trimmed) ?? line;
         })
         .join('\n');
 }
@@ -222,7 +257,7 @@ export function sanitizeHeaderValue(
 ): string | undefined {
     if (!value) return undefined;
     const trimmed = value.trim();
-    if (!trimmed || trimmed.length > maxLength || /[\r\n\0]/.test(trimmed)) {
+    if (!trimmed || trimmed.length > maxLength || /[^\t -~]/.test(value)) {
         return undefined;
     }
     return trimmed;
@@ -261,8 +296,4 @@ export function parseStreamTargetRequestBody(
         url: record['url'].trim(),
         headers: normalizeStreamHeaders({ userAgent, referer, origin }),
     };
-}
-
-function buildRegistryKey(url: URL, headers: StreamProxyHeaders): string {
-    return `${url.href}\0${headers.userAgent ?? ''}\0${headers.referer ?? ''}\0${headers.origin ?? ''}`;
 }
