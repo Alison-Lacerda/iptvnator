@@ -43,10 +43,16 @@ export function readBrowserSourceToken(
     connection: SourceServerConnection
 ): string | null {
     const pairedKey = pairedBrowserTokenKey(connection);
-    return (
+    const key = tokenKey(connection);
+    const persistent =
         (pairedKey && localStorage.getItem(pairedKey)) ||
-        sessionStorage.getItem(tokenKey(connection))
-    );
+        localStorage.getItem(key);
+    if (persistent) return persistent;
+    try {
+        return sessionStorage.getItem(key);
+    } catch {
+        return null;
+    }
 }
 
 export function parseSourceConnection(raw: string): SourceServerConnection {

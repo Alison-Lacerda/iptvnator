@@ -50,8 +50,10 @@ export function forgetSavedBrowserSourceConnection(): void {
 function removeBrowserSourceToken(connection: SourceServerConnection): void {
     const pairedKey = pairedBrowserTokenKey(connection);
     if (pairedKey) localStorage.removeItem(pairedKey);
+    const key = tokenKey(connection);
+    localStorage.removeItem(key);
     try {
-        sessionStorage.removeItem(tokenKey(connection));
+        sessionStorage.removeItem(key);
     } catch {
         /* Address changes can still succeed when tab storage is denied. */
     }
@@ -82,10 +84,24 @@ export function saveBrowserSourceConnection(
             return;
     }
     const previous = readDisconnectedSelection();
-    sessionStorage.setItem(tokenKey(connection), token);
+    const key = tokenKey(connection);
+    if (token) {
+        localStorage.setItem(key, token);
+    } else {
+        localStorage.removeItem(key);
+    }
+    try {
+        if (token) {
+            sessionStorage.setItem(key, token);
+        } else {
+            sessionStorage.removeItem(key);
+        }
+    } catch {
+        /* Persistent localStorage already holds the token. */
+    }
     localStorage.setItem(CONNECTION_KEY, JSON.stringify(connection));
     localStorage.removeItem(DISABLED_KEY);
-    if (previous && tokenKey(previous) !== tokenKey(connection))
+    if (previous && tokenKey(previous) !== key)
         removeBrowserSourceToken(previous);
 }
 

@@ -23,11 +23,11 @@ import {
     assertSourceInstance,
     invalidateSourceVerification,
     pairedBrowserTokenKey,
+    readBrowserSourceToken,
     sourceVerificationEpoch,
     sourceConnection,
     sourceConnectionReadFailed,
     sourceProfileName,
-    tokenKey,
 } from './source-connection';
 import { SyncedPlaylistStore } from './synced-playlist-store';
 import { materializeSource } from './source-materializer';
@@ -190,9 +190,7 @@ export class SourceSyncService {
                                     ...this.connection!,
                                     instanceId: probe.body.instanceId!,
                                 },
-                                sessionStorage.getItem(
-                                    tokenKey(this.connection!)
-                                ) ?? '',
+                                readBrowserSourceToken(this.connection!) ?? '',
                                 this.connection!
                             );
                             location.reload();

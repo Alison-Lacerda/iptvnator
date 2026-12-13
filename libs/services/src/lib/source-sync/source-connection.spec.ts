@@ -768,7 +768,25 @@ describe('browser server settings', () => {
         );
 
         expect(sessionStorage.getItem(tokenKey(connection))).toBeNull();
+        expect(localStorage.getItem(tokenKey(connection))).toBeNull();
         expect(sessionStorage.getItem(tokenKey(next))).toBe('other-token');
+        expect(localStorage.getItem(tokenKey(next))).toBe('other-token');
+    });
+
+    it('persists the entered browser token across new tabs and clears it on forget', async () => {
+        saveBrowserSourceConnection(connection, token);
+        sessionStorage.clear();
+
+        await prepareSourceConnection();
+        verifySourceInstance(instance);
+        expect(sourceAuthorization(`${connection.apiUrl}/v1/sources`)).toEqual({
+            Authorization: `Bearer ${token}`,
+        });
+
+        disconnectBrowserSourceConnection();
+        forgetSavedBrowserSourceConnection();
+        expect(localStorage.getItem(tokenKey(connection))).toBeNull();
+        expect(sessionStorage.getItem(tokenKey(connection))).toBeNull();
     });
 
     it.each([401, 503])(
