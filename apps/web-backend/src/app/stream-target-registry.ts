@@ -178,7 +178,7 @@ export function rewriteHlsManifest(options: {
             if (uri.startsWith('data:') || targets.has(rawUri)) continue;
             const url =
                 uri.length <= MAX_HLS_URI_LENGTH
-                    ? URL.parse(uri, options.baseUrl)
+                    ? URL.parse(uri, options.baseUrl.href)
                     : null;
             if (
                 !uri ||
