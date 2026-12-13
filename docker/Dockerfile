@@ -22,9 +22,10 @@ RUN PNPM_VERSION="$(node -p 'require("./package.json").packageManager.split("@")
 COPY . .
 
 # CI passes the git commit so Settings > About shows "<version> (<sha>)";
-# the inject script is a no-op when BUILD_COMMIT is empty (local builds).
+# Easypanel passes GIT_SHA. The inject script is a no-op when both are empty.
 ARG BUILD_COMMIT=""
-RUN node tools/build/inject-build-commit.mjs
+ARG GIT_SHA=""
+RUN BUILD_COMMIT="${BUILD_COMMIT:-$GIT_SHA}" node tools/build/inject-build-commit.mjs
 
 RUN pnpm nx build web --configuration=pwa
 RUN pnpm nx build web-backend
