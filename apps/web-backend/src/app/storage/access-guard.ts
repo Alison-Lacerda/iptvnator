@@ -20,7 +20,11 @@ export function createAccessGuard(
     const expected = digest(token);
 
     return async (req, res, next) => {
-        if (req.method === 'OPTIONS' || PUBLIC_PATHS.has(req.path)) {
+        if (
+            req.method === 'OPTIONS' ||
+            PUBLIC_PATHS.has(req.path) ||
+            isCapabilityStreamPath(req.method, req.path)
+        ) {
             next();
             return;
         }
@@ -62,6 +66,17 @@ export function readBearerToken(header: string | undefined): string | null {
     }
     const token = value.slice(separator + 1).trim();
     return token ? token : null;
+}
+
+const CAPABILITY_STREAM_PATH =
+    /^\/stream\/[A-Za-z0-9_-]{24,64}(?:\/[A-Za-z0-9._-]{1,64})?$/;
+
+function isCapabilityStreamPath(method: string, path: string): boolean {
+    return (
+        (method === 'GET' || method === 'HEAD') &&
+        !path.includes('..') &&
+        CAPABILITY_STREAM_PATH.test(path)
+    );
 }
 
 function digest(value: string): Buffer {

@@ -54,6 +54,7 @@ import {
     resolveHostname,
     validateProviderUrl,
 } from './provider-url-policy';
+import { mountStreamProxy, StreamTargetRegistry } from './stream-proxy';
 import {
     DEFAULT_MAX_DOCUMENT_BYTES,
     mountServerStorage,
@@ -93,6 +94,7 @@ export interface WebBackendAppOptions {
     readonly maxDocumentBytes?: number;
     readonly maxProviderResponseBytes?: number;
     readonly providerTargets?: ProviderTargetRegistry;
+    readonly streamTargets?: StreamTargetRegistry;
     /** Server storage; `null` or absent keeps the backend stateless. */
     readonly storage?: ServerStorage | null;
 }
@@ -171,6 +173,12 @@ export function createWebBackendApp(
         hostedMode: options.hostedMode,
         maxDocumentBytes:
             options.maxDocumentBytes ?? DEFAULT_MAX_DOCUMENT_BYTES,
+    });
+
+    mountStreamProxy(app, {
+        corsMiddleware,
+        policy: providerUrlPolicy,
+        streamTargets: options.streamTargets,
     });
 
     app.options('/provider-targets', corsMiddleware);

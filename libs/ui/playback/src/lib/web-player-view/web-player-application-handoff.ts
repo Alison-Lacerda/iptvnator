@@ -5,6 +5,7 @@ import type {
 } from '@iptvnator/shared/interfaces';
 import type { VideoPlayerOptions } from '../vjs-player/vjs-player.types';
 import { ElectronStreamHeadersService } from './electron-stream-headers.service';
+import { WebStreamProxyService } from './web-stream-proxy.service';
 import {
     type PlaybackBinding,
     PlaybackRecoverySession,
@@ -32,7 +33,8 @@ export class WebPlayerApplicationHandoffCoordinator {
 
     constructor(
         private readonly streamHeaders: ElectronStreamHeadersService,
-        private readonly recoverySession: PlaybackRecoverySession
+        private readonly recoverySession: PlaybackRecoverySession,
+        private readonly streamProxy: WebStreamProxyService | null = null
     ) {}
 
     apply(
@@ -56,28 +58,67 @@ export class WebPlayerApplicationHandoffCoordinator {
         this.activeOwnership = Object.freeze({ binding, token });
         const headerSync = this.streamHeaders.apply(playback);
         this.headerScopeStreamUrl = playback.streamUrl;
-        const acceptSource = (): void => {
+        const acceptSource = (resolvedStreamUrl: string): void => {
+            const effectivePlayback =
+                resolvedStreamUrl === playback.streamUrl
+                    ? playback
+                    : { ...playback, streamUrl: resolvedStreamUrl };
             const options = createVideoJsOptions({
-                streamUrl: playback.streamUrl,
+                streamUrl: effectivePlayback.streamUrl,
                 isLive,
                 reloadToken,
-                sourceKind: playback.sourceKind,
+                sourceKind: effectivePlayback.sourceKind,
             });
             accept({
-                channel: createWebPlayerChannel(playback),
+                channel: createWebPlayerChannel(effectivePlayback),
                 vjsOptions: {
                     ...options,
                     sources: options.sources.map((source) => ({ ...source })),
                 },
             });
         };
+        const proxySync = headerSync
+            ? null
+            : (this.streamProxy?.resolve(playback, {
+                  forceRefresh: reloadToken > 0,
+              }) ?? null);
+        if (!headerSync && !proxySync) {
+            acceptSource(playback.streamUrl);
+            return;
+        }
+        if (proxySync) {
+            void proxySync.then(
+                (proxiedUrl) => {
+                    if (
+                        this.ownsCurrentApplication(
+                            binding,
+                            token,
+                            currentToken
+                        )
+                    ) {
+                        acceptSource(proxiedUrl);
+                    }
+                },
+                () => {
+                    if (
+                        this.ownsCurrentApplication(
+                            binding,
+                            token,
+                            currentToken
+                        )
+                    ) {
+                        acceptSource(playback.streamUrl);
+                    }
+                }
+            );
+            return;
+        }
         if (!headerSync) {
-            acceptSource();
             return;
         }
         const handOff = (): void => {
             if (this.ownsCurrentApplication(binding, token, currentToken)) {
-                acceptSource();
+                acceptSource(playback.streamUrl);
             }
         };
         void headerSync.then(

@@ -58,6 +58,7 @@ import type { SeriesPlaybackNavigation } from '../portal-inline-player/series-pl
 import { VjsPlayerComponent } from '../vjs-player/vjs-player.component';
 import type { VideoPlayerOptions } from '../vjs-player/vjs-player.types';
 import { ElectronStreamHeadersService } from './electron-stream-headers.service';
+import { WebStreamProxyService } from './web-stream-proxy.service';
 import { ExternalPlaybackRecoveryCoordinator } from './external-playback-recovery-coordinator';
 import { PlaybackRecoverySession } from './playback-recovery-session';
 import { WebPlayerApplicationHandoffCoordinator } from './web-player-application-handoff';
@@ -145,11 +146,9 @@ export class WebPlayerViewComponent implements OnDestroy {
                 streamUrls: [session.streamUrl],
             })
     );
-    private readonly applicationHandoff =
-        new WebPlayerApplicationHandoffCoordinator(
-            inject(ElectronStreamHeadersService),
-            this.recoverySession
-        );
+    private readonly applicationHandoff = new WebPlayerApplicationHandoffCoordinator(
+        inject(ElectronStreamHeadersService), this.recoverySession, inject(WebStreamProxyService)
+    );
 
     readonly streamUrl = input.required<string>();
     readonly playbackSessionKey = input.required<string>();

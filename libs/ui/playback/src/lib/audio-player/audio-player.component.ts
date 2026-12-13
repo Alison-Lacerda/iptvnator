@@ -25,6 +25,7 @@ import { ChannelActions } from '@iptvnator/m3u-state';
 import { PlaybackHistoryGate } from '@iptvnator/playback/data-access';
 import { PlaybackHistoryConfirmation } from '../playback-history/playback-history-confirmation';
 import { LegacyMuteMemory } from '../player-controls/legacy-player-shortcuts';
+import { WebStreamProxyService } from '../web-player-view/web-stream-proxy.service';
 
 @Component({
     selector: 'app-audio-player',
@@ -216,8 +217,10 @@ export class AudioPlayerComponent {
     private store = inject(Store);
     private destroyRef = inject(DestroyRef);
     private hostEl = inject(ElementRef);
+    private readonly streamProxy = inject(WebStreamProxyService);
     private readonly muteMemory = new LegacyMuteMemory();
     private playAttempt = 0;
+    private audioLoadSequence = 0;
     /** Commits the deferred "recently viewed" write once the station plays. */
     private readonly historyConfirmation = new PlaybackHistoryConfirmation({
         gate: inject(PlaybackHistoryGate),
@@ -245,14 +248,24 @@ export class AudioPlayerComponent {
             const url = this.url();
             const audio = this.audioRef()?.nativeElement;
             if (!audio || !url) return;
-            audio.src = url;
-            this.applyVolume(
-                audio,
-                untracked(() => this.volume())
-            );
-            audio.load();
-            this.logoError.set(false);
-            this.play();
+            const loadSequence = ++this.audioLoadSequence;
+            const applyAudioSource = (resolvedUrl: string): void => {
+                if (loadSequence !== this.audioLoadSequence) return;
+                audio.src = resolvedUrl;
+                this.applyVolume(
+                    audio,
+                    untracked(() => this.volume())
+                );
+                audio.load();
+                this.logoError.set(false);
+                this.play();
+            };
+            const proxied = this.streamProxy.resolve({ streamUrl: url });
+            if (!proxied) {
+                applyAudioSource(url);
+                return;
+            }
+            void proxied.then(applyAudioSource, () => applyAudioSource(url));
         });
 
         effect(() => {
