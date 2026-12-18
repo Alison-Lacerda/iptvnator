@@ -118,7 +118,7 @@ the subsystem's document.
 - Theme tokens:
   `apps/web/src/m3-theme.scss`
 - Settings surfaces:
-  `apps/web/src/app/settings/settings.component.scss`
+  `libs/workspace/settings/feature/src/lib/settings.component.scss`
 - Detail view shell styles:
   `libs/ui/styles/_detail-view.scss`
 - Downloads workspace (header, queue rows, ready cards, status tags):
@@ -236,6 +236,12 @@ in the overlay chunk. Everything else is lazy by these rules:
   while a runtime template renders `mat-fab` or `mat-mini-fab`, since the
   button import carries the directives either way and the fab tokens alone
   are about 6 KB).
+- **Scripted scrolls.** Browsers glide a `behavior: 'smooth'` scroll even
+  under `prefers-reduced-motion`. Pass `smoothScrollBehavior()` from
+  `@iptvnator/ui/motion` instead; it answers `'auto'` (a jump) there, and
+  ESLint rejects a literal `'smooth'` in production code. The same library
+  has `prefersReducedMotion()` for other scripted motion. The EPG timeline's
+  scroll controller is the one exemption left.
 - **No animations module.** Nothing declares an Angular animation trigger and
   Material 22 animates with CSS, deciding from `prefers-reduced-motion` itself,
   so `app.config.ts` does not call `provideAnimations()`; the Electron
@@ -750,8 +756,9 @@ row under VOD and series covers so the grid shows more rows per screen.
 - **Reveal.** The title is a `.cover-title-overlay` inside the poster
   wrapper: bottom gradient scrim, two clamped lines, 150 ms ease-out
   opacity, shown on `:hover` and `:focus-visible` of the card, none under
-  `prefers-reduced-motion`. It is `aria-hidden`; the card itself carries the
-  accessible name.
+  `prefers-reduced-motion`. It is `aria-hidden`; the cover's `alt` carries
+  the title instead. With titles shown the cover's `alt` is empty, and a
+  catalog card never sets `aria-label`: its content names it.
 - **Pinned caption.** When the item has no cover to identify it — no
   poster URL, or the image failed and the default poster / placeholder is
   showing — the overlay is pinned open (`--pinned`). Both components track
@@ -1239,7 +1246,7 @@ and scroll ownership described below.
 ### Reload with content on screen: non-destructive indicator
 
 A reload of a list that is already rendered (the collection page's
-"This playlist ↔ All playlists" scope switch, a favorites reload) must never
+"This source ↔ All sources" scope switch, a favorites reload) must never
 swap back to the skeleton: that unmounts a playing channel, drops focus from
 the toggle the user just clicked, and flashes on fast IndexedDB/SQLite answers.
 Instead keep everything mounted and layer feedback on top:
@@ -1393,7 +1400,7 @@ document.
 ## Settings Surfaces
 
 Settings use the same system but are flatter than content-heavy views.
-Reference: `apps/web/src/app/settings/settings.component.scss` and the
+Reference: `libs/workspace/settings/feature/src/lib/settings.component.scss` and the
 per-theme tokens in `apps/web/src/_settings-theme.scss`.
 
 ### Structure
@@ -1598,7 +1605,7 @@ per-theme tokens in `apps/web/src/_settings-theme.scss`.
   never depends on the entry point: `EpgProgrammeDialogService` opens the
   programme dialog at the `md` preset from the timeline, list, guide and
   channel rows, with a panel class that names its pane.
-  Playlist editors use `playlistInfoDialogConfig()` from every entry point:
+  Playlist editors use `openPlaylistInfoDialog()` from every entry point:
   its `md` preset supplies both width and the explicit viewport height cap that
   the short-window surface scroller needs. EPG rows keep their action buttons in
   one horizontal group below the full-width field on phones; field columns have
@@ -1891,7 +1898,9 @@ diameter, and Material's 100px default.
 ## Icon Names
 
 `<mat-icon>` draws its text through the ligatures of the Material Icons font
-from `material-design-icons-iconfont`, imported in `apps/web/src/styles.scss`.
+from `material-design-icons-iconfont`. `apps/web/src/styles.scss` declares the
+face and the `.material-icons` class itself; the package stylesheet is not
+imported, because its per-icon class rules (about 113 KB) are never used.
 The font renders a name it does not know as plain text, so pick names from its
 `dist/fonts/MaterialIcons-Regular.json` codepoints file: newer Material Symbols
 names such as `file_off` or `arrow_outward` are not in it.
@@ -1929,6 +1938,20 @@ named, and text under `aria-hidden="true"` never does.
 `icon-button-names.e2e.ts` in `web-e2e` runs axe's `button-name` rule
 on a channel list, the channel details dialog, Sources, the playlist info
 dialog and an Xtream search.
+
+### Label in name and target size
+
+- A control that shows text has that text in its accessible name (WCAG
+  2.5.3), so speech input can address it. Prefer no `aria-label` at all; when
+  one adds context, it contains the visible text in the same order and not in
+  parentheses, which speech input and axe ignore ("Open command palette, ⌘K").
+- A pointer target is at least 24 × 24px (WCAG 2.5.8). A control drawn
+  smaller includes `hit-area.min-target` (`libs/ui/styles/_hit-area.scss`),
+  which grows the target and not the look. Its container must not clip it:
+  `app-meta-chip` clips the inline axis only.
+
+`control-names-and-targets.e2e.ts` in `web-e2e` checks both on the header, a
+catalog page and the detail hero's links.
 
 ## Phone Layout
 

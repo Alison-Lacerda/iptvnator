@@ -442,6 +442,40 @@ generation when it changes — letterbox bars are never baked into frames,
 frames stay as small as possible, and the canvas letterboxes with a
 transparent canvas over a black video viewport in both windowed and
 fullscreen mode. Snapshots carry `videoWidth`/`videoHeight`.
+
+Video-size rendering (default): while no subtitle track is selected, the
+helper caps the aspect-fit at the video's own `dwidth`/`dheight`, so a 1080p
+stream in a 3024x1700 viewport travels through the ring, the frame reader
+and the texture upload as 1920x1080 instead of 3022x1700, and the canvas
+(`object-fit: contain`, sized to the frame by the pump) is scaled up by the
+Chromium compositor with bilinear filtering instead of mpv's scaler.
+Subtitles are rasterised by mpv into the frame, so a selected subtitle track
+(`sid` other than `no`) renders at viewport size; the size follows `sid`
+changes through the usual resize generation, which keeps the old frame on
+screen until the new ring has one. Crop/Stretch keep the viewport shape and
+shrink it by `min(1, max(dwidth/viewportWidth, dheight/viewportHeight))`, so
+neither axis drops below the video's pixel count. Viewports already smaller
+than the video (multiview tiles, small windows) and videos larger than the
+viewport render exactly as before. Cost: fine detail is upscaled bilinearly,
+without mpv's `scale`/sigmoid upscaling, so 1px structures in low-resolution
+video are slightly softer.
+
+Switch and kill switch: `Settings.embeddedMpvScreenResolution` ("Embedded
+MPV: render at screen resolution", Settings > Playback, shown only while
+frame-copy runs) restores viewport-size rendering for every frame. It is
+mirrored into the main-process store (`EMBEDDED_MPV_SCREEN_RESOLUTION`),
+read by `readEmbeddedMpvSessionOptions()` and applies to the next session;
+the service passes it to the frame-copy adapter only, which spawns the
+helper with `--render-at-video-size` unless the setting is on.
+`IPTVNATOR_EMBEDDED_MPV_FRAME_COPY_VIDEO_SIZE=1`/`0` overrides the setting
+for diagnostics and measurements. Measured on Apple Silicon at a 3024x1700
+viewport (CPU-side energy of main, renderer, GPU process and helper,
+synthetic H.264 at 25 fps, no subtitles, medians of three 40 s runs):
+720p 240 -> 60 mW, 1080p 235 -> 92 mW, 2160p 264 -> 265 mW; with a
+subtitle track selected 1080p stays at screen size (250 vs 249 mW). Whole-
+system battery telemetry was too coarse to resolve the difference. The sizing
+rule is tested against the real `computeRenderSizeLocked` source in
+`embedded-mpv-video-fit-native.spec.ts`.
 `IPTVNATOR_EMBEDDED_MPV_AUDIO_DELAY=<seconds>` passes through to mpv's
 `audio-delay` for lip-sync tuning until a calibration flow exists.
 
@@ -1298,6 +1332,24 @@ set to `off` makes the preload always report visible; remove it within two
 releases. Standalone helper measurement on Apple Silicon at 3024×1700 and
 25 fps: about 106 mW of CPU power while rendering, about 14 mW while paused.
 
+The macOS native view stops drawing for the same reason. Its
+`CVDisplayLink` keeps ticking for a hidden window, so without a report it
+draws every frame into a window nobody sees. The preload tracks each session
+from `createEmbeddedMpvSession` until `disposeEmbeddedMpvSession` and reports
+it through the same `EMBEDDED_MPV_SET_FRAME_VISIBLE` channel; a frame-copy pump
+re-tracks its session on attach. `EmbeddedMpvNativeService.setFrameVisible`
+sends the report to the engine that owns the session: the frame-copy adapter,
+or the addon's optional `setRenderVisible`. While hidden, `embedded_mpv.mm`
+answers each new frame with `MPV_RENDER_PARAM_SKIP_RENDERING` and
+`report_swap` and does not flush the OpenGL context; on show it redraws the
+current frame, also while paused. Windows and Linux native addons do not
+implement it, and an addon without the method ignores the report. Kill switch:
+`localStorage` key `embedded-mpv:native-hidden-render-pause` set to `off`;
+remove it within two releases. Regression check:
+`apps/electron-backend-e2e/src/embedded-mpv-native-hidden-render.e2e.ts`
+reads the native trace (`IPTVNATOR_TRACE_EMBEDDED_MPV=1`) frame counter while
+the window is hidden.
+
 ## Packaging State
 
 Current development behavior:
@@ -1401,9 +1453,12 @@ The macOS builder applies upstream fixes that a pinned release does not yet
 contain. `tools/embedded-mpv/macos-source-patches.mjs` lists them, and the
 files live in `tools/embedded-mpv/patches/<package>/`.
 
-- Only commits merged upstream qualify, stored byte for byte as upstream
-  publishes them (`<commit>.patch?full_index=1`). Each entry pins the file's
-  SHA-256, the upstream commit and the upstream pull request.
+- Upstream entries are commits merged upstream, stored byte for byte as
+  upstream publishes them (`<commit>.patch?full_index=1`). Each pins the
+  file's SHA-256, the upstream commit and the upstream pull request.
+- A local entry has `upstreamCommit: null`, starts with
+  `From: IPTVnator maintainers`, and names the IPTVnator issue it fixes. Use
+  one only when upstream has no fix yet, and drop it once upstream ships one.
 - The build fails closed. It stops when a patch file changed, is already in
   the source, does not apply, or does not verify after applying.
 - The runtime manifest lists every applied patch in `mpv.localPatches`.
@@ -1415,6 +1470,16 @@ Current entries: mpv `af067b5ea8` and `c5d391adba` from mpv#18383. On macOS
 27 the CoreAudio output fails to start for planar and mono formats, and mpv
 0.41.0 then leaves its device-change listener registered on a freed object.
 The next audio device change, such as AirPods connecting, crashes the app.
+
+Local entry `0003`: mpv's meson builds `osdep/utils-mac.c` only with cocoa,
+but `ao_avfoundation` and `ao_coreaudio_utils` call its `cfstr_get_cstr()` and
+`cfstr_from_cstr()`. With `-Dcocoa=disabled` and mpv's default
+`b_lundef=false`, libmpv linked them as flat-namespace lookups that resolve to
+NULL, so the AVFoundation output crashed the app the first time macOS flushed
+its renderer, for example when a screen recorder with audio starts (#2487).
+The patch builds the file for every Apple audio output and links Foundation
+for `ao_avfoundation`. The builder also passes `-Db_lundef=true` and fails if
+`nm -m -u` reports any `dynamically looked up` symbol in the runtime dylibs.
 
 After building an LGPL-compatible prefix for a platform/architecture:
 

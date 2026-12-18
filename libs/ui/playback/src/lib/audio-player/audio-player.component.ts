@@ -26,6 +26,9 @@ import { PlaybackHistoryGate } from '@iptvnator/playback/data-access';
 import { PlaybackHistoryConfirmation } from '../playback-history/playback-history-confirmation';
 import { LegacyMuteMemory } from '../player-controls/legacy-player-shortcuts';
 import { WebStreamProxyService } from '../web-player-view/web-stream-proxy.service';
+import { createLogger } from '@iptvnator/shared/logging';
+
+const logger = createLogger('AudioPlayer');
 
 @Component({
     selector: 'app-audio-player',
@@ -343,7 +346,7 @@ export class AudioPlayerComponent {
         audio.play().catch((err) => {
             if (attempt !== this.playAttempt) return;
             this.playState.set('paused');
-            console.warn('[AudioPlayer] Audio playback failed:', err);
+            logger.warn('Audio playback failed:', err);
         });
         this.playState.set('play');
     }

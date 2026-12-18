@@ -89,6 +89,7 @@ Keep SQL-heavy logic here so the worker entry remains a thin dispatcher:
 11. `apps/electron-backend/src/app/database/operations/epg-mapping.operations.ts`
 12. `apps/electron-backend/src/app/database/operations/title-sources.operations.ts`
 13. `apps/electron-backend/src/app/database/operations/vod-source-pin.operations.ts`
+14. `apps/electron-backend/src/app/database/operations/storage-usage.operations.ts`
 
 Focused helpers in the same directory keep the operation modules and dispatcher
 small:
@@ -806,6 +807,14 @@ need a document select it through `selectPlaylistRows` /
 `writePlaylistRow`. A write to another `playlists` column of an M3U row no
 longer rewrites the document.
 
+`DB_GET_M3U_DOCUMENT_META(playlistId)` and `DB_SAVE_M3U_DOCUMENT_META(playlist)`
+read and save an M3U playlist's document without `playlist.items`, so a
+settings, favorites or history change neither sends the channels across
+IPC nor writes them again. The saved fields live in `playlist_document_meta`
+and supersede the stored document's fields on every read; both operations
+return `null` for a playlist they do not cover. Contract and measurements:
+[M3U document fields without the channels](m3u-playlist-module.md#m3u-document-fields-without-the-channels-electron).
+
 `DB_MUTATE_M3U_FAVORITES(playlistId, mutation)` is the compact standalone
 M3U write path. Explicit add/remove URL + optional legacy channel ID, or a
 requested order, is applied to the latest `playlists.favorites` in one
@@ -905,6 +914,18 @@ switch ordinary Xtream storage or backup export away from SQLite. Deferred
 catalog import can still seed newly imported categories from pending visibility
 state before that restore pass runs.
 
+### Storage usage and compaction
+
+1. `DB_GET_STORAGE_USAGE`
+2. `DB_COMPACT_DATABASE`
+
+Both are main-dispatched: the renderer calls `STORAGE_GET_USAGE` and
+`STORAGE_COMPACT_DATABASE`, and `events/storage.events.ts` forwards them to the
+worker. Measurement reads `dbstat` in aggregate mode and never writes.
+Compaction runs `VACUUM` and a truncating WAL checkpoint on the writer
+connection, so it queues behind other worker operations like any write. See
+[Storage usage](storage-usage.md).
+
 ## SQLite Concurrency Rules
 
 EPG remains on its own worker, so both workers must use compatible SQLite
@@ -972,15 +993,18 @@ Xtream search now guards against stale async responses:
 This prevents an older worker response from repainting over a newer query or a
 cleared search state.
 
-Global M3U search uses a raw JSON payload prefilter to reduce SQLite LIKE
-work. The worker parses candidate playlists and scores the channel name,
-`tvg.name` and group title. It reads candidates in batches of 5,000, ordered by
-playlist name and ID, until it exhausts the candidates or reaches the same cap on
-scored channels. Matches in stream URLs or other metadata can fill a batch
-without hiding a later result.
+Global M3U search reads a channel index (`m3u_search_fts`) that the worker
+builds in the background from the stored documents, and falls back to the
+document of any playlist whose index is not ready: a raw JSON prefilter
+(SQLite LIKE) selects those documents, the worker parses them and scores
+the channel name, `tvg.name` and group title. Either way it keeps the first
+5,000 scored channels in playlist name, ID and channel order, in one SQL
+statement per search. Contract, measurements and the
+`IPTVNATOR_DISABLE_M3U_SEARCH_INDEX=1` switch:
+[M3U channel search index](m3u-playlist-module.md#m3u-channel-search-index-electron).
 
 Restart Electron with `IPTVNATOR_DISABLE_M3U_BROAD_PREFILTER=1` to use the
-field-wrapped SQL patterns with the same candidate paging. Remove this
+field-wrapped SQL patterns in the document prefilter. Remove this
 switch within two releases of its introduction.
 
 ### Xtream type-aware content lookup
@@ -1347,7 +1371,17 @@ When adding another heavy SQLite operation:
 
 1. Put SQL-heavy logic in `apps/electron-backend/src/app/database/operations/`.
 2. Add the channel name to `database-worker.types.ts`.
-3. Handle it in `database.worker.ts`.
+3. Add one handler entry to the matching domain table:
+   `database-worker-catalog-operations.ts` (local sync, categories, content,
+   EPG reads, search), `database-worker-playlist-operations.ts` (playlists,
+   app state, tracked delete/restore) or
+   `database-worker-library-operations.ts` (TMDB, titles, VOD pins,
+   favorites, recent items, playback positions).
+   `database-worker-operations.ts` merges them and `executeRequest` only looks
+   the operation up (own keys only), so there is no switch to extend.
+   `database-worker-operations.spec.ts` runs every entry. Whole-file storage
+   work goes to `STORAGE_OPERATIONS`, M3U document work to
+   `database-worker-m3u-document.ts`.
 4. Proxy the IPC handler through `DatabaseWorkerClient`.
 5. If the renderer needs progress, emit a request-scoped `DbOperationEvent`.
 6. Reuse existing preload/service APIs where possible instead of creating a new

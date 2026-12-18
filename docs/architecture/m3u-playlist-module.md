@@ -507,14 +507,161 @@ adding one favorite; "row" is the same build with the kill switch):
 | 50,000 | 89.1 -> 33.0 ms | 168.6 -> 104.4 ms | 25.0 MB -> 4 KB |
 | 100,000 | 188.5 -> 70.0 ms | 377.1 -> 224.7 ms | 50.0 MB -> 4 KB |
 
-What remains scales with the playlist because every mutation is followed by
-`DB_GET_APP_PLAYLIST_FAVORITE_CHANNELS`, which parses the whole document in
-the worker; the write waits behind such a read. That read is the next
-bottleneck, not the write.
+What remained scaled with the playlist because the dashboard's favorites
+rail (`DashboardDataService`, alive once the dashboard has been opened)
+answered every mutation with three `DB_GET_APP_PLAYLIST_FAVORITE_CHANNELS`
+reads, each parsing the whole document in the worker, the first of them
+queued ahead of the write. `M3uFavoriteLoadCoalescer`
+(`dashboard-m3u-favorite-loads.ts`) now shares one read between requests
+with the same fingerprint and delays a refresh of a list that is already
+shown by 150 ms, so the write goes first:
+
+| Channels | Write handler | Click to acknowledgement | Database calls per mutation |
+| --- | --- | --- | --- |
+| 1,000 | 2.2 -> 1.4 ms | 7.9 -> 7.0 ms | 8 -> 4 |
+| 10,000 | 8.0 -> 1.3 ms | 13.7 -> 7.2 ms | 8 -> 4 |
+| 50,000 | 33.0 -> 1.3 ms | 39.3 -> 7.8 ms | 8 -> 4 |
+| 100,000 | 70.0 -> 1.2 ms | 76.3 -> 8.1 ms | 8 -> 4 |
+
+The one remaining read still parses the document (about 70 ms for 100,000
+channels, in the worker, after the acknowledgement), and because of the
+delay it ends about 150 ms later than before for small playlists
+(`clickToDatabaseWorkEndMs` 13 -> 161 ms at 1,000 channels, 225 -> 231 ms
+at 100,000). `localStorage['dashboard:m3u-favorite-loads'] = 'off'` restores
+a read per request. Remove within two releases.
+
+Finding the favorite channels in the document text instead of parsing it
+was tried and dropped: one pass over the `"id":` and `"url":` keys of
+`playlist.items` with a fallback to the parse took 61 ms against 77 ms at
+100,000 channels and was slower than the parse at 10,000 (7.8 against
+6.4 ms). The larger cost left in this area is every other M3U metadata
+change (hidden groups, history removal, favorites edited outside the
+channel list, playlist settings): `PlaylistsService` read the whole
+document into the renderer and wrote it back (next section).
 
 `IPTVNATOR_DISABLE_PLAYLIST_PAYLOAD_TABLE=1` at Electron launch keeps new
 documents in the row and skips the move; documents already moved stay
 readable. Remove within two releases.
+
+## M3U document fields without the channels (Electron)
+
+A settings, favorites or history change of an M3U playlist used to read the
+whole document into the renderer, change one field and write all of it
+back. `PlaylistsService.openForMetaWrite` now asks the worker for the
+document without `playlist.items` (`DB_GET_M3U_DOCUMENT_META`), applies the
+same renderer logic as before (`mergePlaylistMeta`, `mutateFavoritePlaylist`,
+`mutatePlaylistHistory`) and saves the result with
+`DB_SAVE_M3U_DOCUMENT_META`, which updates the row's columns and the
+playlist's row in `playlist_document_meta`
+(`playlist-document-meta-table.ts`). It is used by `updatePlaylistMeta`,
+`transformPlaylistFavorites` and the history remove/clear/add fallback.
+
+- A `playlist_document_meta` row supersedes every field of the document in
+  `playlist_payloads` except the channels; `parseAppPlaylist(row, meta)`
+  merges them, and `selectPlaylistRows` and the standalone source reader
+  pass the row to it. Column-backed fields keep their existing precedence.
+- A write of the document itself (import, refresh, restore, a previous
+  release) makes it current again: triggers on `playlist_payloads` delete
+  the fields row, and a document found in the `playlists.payload` column is
+  read without it and clears it at the next startup move.
+- Both operations answer `null` for anything they do not cover (another
+  source type, a missing playlist, a document still in the row); the
+  service then uses the whole-document path, as it does on the self-hosted
+  server, in the PWA and while a favorites or history sync projection is
+  the authority (those resolve entries against the channels).
+- A playlist read this way has no `playlist.items`. `save` from
+  `openForMetaWrite` is the only way to persist it;
+  `persistPlaylistMutation` throws on a document whose `playlist` has no
+  channel list, so it cannot overwrite the stored channels.
+
+One change, read plus write in the worker with a structured clone in each
+direction (a local harness, 2026-12-10, Electron as Node, 10-core Mac):
+
+| Channels | Whole document | Without channels | Crossing IPC, each way | WAL growth |
+| --- | --- | --- | --- | --- |
+| 1,000 | 4.2 ms | 0.39 ms | 0.5 MB -> 460 B | 0.6 MB -> 58 KB |
+| 10,000 | 42.7 ms | 0.44 ms | 5.3 MB -> 462 B | 5.7 MB -> 58 KB |
+| 100,000 | 445.6 ms | 0.39 ms | 53.8 MB -> 463 B | 57.7 MB -> 58 KB |
+
+The first such change after a whole-document write parses the stored
+document once in the worker to derive the fields (69 ms for 100,000
+channels); nothing crosses IPC for it.
+
+`IPTVNATOR_DISABLE_COMPACT_M3U_METADATA=1` at Electron launch sends these
+changes through the whole-document path again; fields already saved stay in
+effect. Remove within two releases.
+
+## M3U channel search index (Electron)
+
+Global search used to parse the document of every M3U playlist whose text
+contained the term, on every search and every further page. It now reads a
+channel index next to the documents, which stay the source of truth.
+
+- `m3u_search_fts` (FTS5, trigram) holds one row per channel: name,
+  `tvg.name` and group title folded by `normalizeSearchMatchText`, and the
+  channel as search returns it (no `raw`). A playlist's rows are one
+  contiguous rowid range, recorded in `m3u_search_index` with a state
+  (`m3u-search-index-table.ts` in the shared database library).
+- `searchM3uChannels` (`m3u-search-index.operations.ts`) answers in one SQL
+  statement: channels of playlists with a ready index, plus every other
+  M3U playlist with its document when the document prefilter matches.
+  Those are scored from the document as before. Both go through
+  `scoreSearchTextMatch` and keep the first 5,000 matches in playlist
+  (name, id) and channel order, so ranking and paging are unchanged.
+- The index query can only return too much: a match needs every folded
+  token of the term inside one field, and the trigram query asks for the
+  tokens of three characters or more anywhere in the row. A term with
+  shorter tokens only uses LIKE on the same fields. Because the index is
+  folded, a term without accents now finds an accented name ("eclair" finds
+  "Éclair"), which the scorer always accepted but the document prefilter
+  (ASCII-only LIKE) did not let through. A playlist read from its document
+  still has that limit.
+- Triggers on `playlist_payloads` mark a playlist's range stale on every
+  insert, update of the document and delete, including by a release that
+  does not know the index. A document in the `playlists.payload` column is
+  never read from the index. Hidden groups come from
+  `playlist_document_meta` when present, otherwise from the copy taken at
+  build time.
+- The database worker builds in the background
+  (`workers/m3u-search-index-build.ts`, `M3uSearchIndexBuilder`): a
+  playlist document write or a search that met an unindexed playlist
+  signals it, and two seconds after the last signal it removes stale
+  ranges and indexes playlists in steps of 5,000 channels, answering
+  requests between steps. Deleting a playlist signals it too, so the
+  removed playlist's channels do not stay in the index. A playlist is `Building` from before its
+  document is read; a write in between flips it to stale and the build
+  starts over. Nothing runs at startup: after an update the first search
+  reads documents and starts the build.
+
+Measured with `journeys-search-large` (40 M3U playlists, 192,000 channels,
+next to the large Xtream catalogs; medians of five, 10-core Mac,
+2026-12-10), same build with and without the kill switch:
+
+| | Documents | Index |
+| --- | ---: | ---: |
+| `dbGlobalSearch` duration | 353 ms | 11 ms |
+| Last key to results settled (includes the 300 ms debounce) | 718 ms | 383 ms |
+
+In the worker alone, on 13 playlists with 300,000 channels (one search,
+first page; the second page costs the same):
+
+| Term | Documents | Index |
+| --- | ---: | ---: |
+| Common word | 511 ms | 16 ms |
+| Two words | 650 ms | 31 ms |
+| One channel | 241 ms | 0.8 ms |
+| No match | 176 ms | 0.1 ms |
+| Two characters | 545 ms | 48 ms |
+| Group title and a short number | 630 ms | 199 ms |
+
+Building those 300,000 channels took 1.8 s in 74 steps (median 27 ms,
+longest 85 ms: parsing the 100,000-channel document) and added 179 MB to a
+171 MB database. The last row is the remaining cost: a term whose only
+long token is in every row ("group") is scored row by row until 5,000
+match.
+
+`IPTVNATOR_DISABLE_M3U_SEARCH_INDEX=1` at Electron launch reads every
+playlist from its document and builds nothing. Remove within two releases.
 
 ## Playlist Refresh And Startup Auto-Update (Electron)
 
@@ -979,6 +1126,17 @@ Logo resolution is runtime-only and follows this rule:
 1. playlist `tvg-logo`
 2. matched XMLTV `<channel><icon src="...">`
 3. generic `live_tv` fallback in the list item component
+
+With the EPG setting `preferEpgChannelLogos` on, 1 and 2 swap
+(`pickChannelLogo` in `@iptvnator/epg/data-access`), and the container asks
+for icons of every channel instead of only those without `tvg-logo`. The
+player timeline logo and the EPG guide dialog follow the same rule. The guide
+and Xtream live lists read icons through `EpgChannelLogoService`: it is
+handed the ids of the rows on screen, batches the unanswered ones into one
+metadata read per microtask, and caches answers (empty included) until the
+EPG sources change or an import completes. Guide rows read the late logo
+through the optional `EpgGuideSource.channelLogo`, so `channels()` keeps its
+identity and loaded programmes stay valid.
 
 EPG lookup keys use the same precedence in both program and icon paths:
 
