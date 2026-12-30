@@ -79,10 +79,17 @@ describe('WorkspaceKeyboardShortcutsService', () => {
     });
 
     it('opens the same dialog for Settings and the palette', async () => {
-        void TestBed.inject(WorkspaceKeyboardShortcutsService).openShortcutsDialog();
+        void TestBed.inject(
+            WorkspaceKeyboardShortcutsService
+        ).openShortcutsDialog();
 
         await dialogChunkLoaded();
         expect(dialog.open).toHaveBeenCalledTimes(1);
+        // Focusing the body on opening would frame it with the focus ring.
+        expect(dialog.open).toHaveBeenCalledWith(
+            expect.anything(),
+            expect.objectContaining({ autoFocus: 'dialog' })
+        );
     });
 
     it('opens the shortcuts dialog for Shift+/', async () => {

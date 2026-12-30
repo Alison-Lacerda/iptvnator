@@ -1,5 +1,7 @@
 import { TestBed } from '@angular/core/testing';
-import { CatalogTitleMatchService } from '@iptvnator/services';
+import { SourceChoiceService } from '@iptvnator/portal/shared/data-access';
+import { ParentalLockService } from '@iptvnator/services';
+import { CatalogTitleMatchService } from '@iptvnator/services/catalog-title-match';
 import { TmdbEnrichmentService } from '@iptvnator/shared/tmdb-runtime';
 import {
     CatalogTitleMatch,
@@ -44,6 +46,10 @@ describe('DashboardRecommendationsService and TMDB match choices', () => {
         TestBed.configureTestingModule({
             providers: [
                 {
+                    provide: SourceChoiceService,
+                    useValue: { rankOf: () => () => ({ group: 1, order: 0 }) },
+                },
+                {
                     provide: TmdbEnrichmentService,
                     useValue: {
                         isEnabled: () => true,
@@ -74,6 +80,10 @@ describe('DashboardRecommendationsService and TMDB match choices', () => {
                         visibleMatches: (matches: CatalogTitleMatch[]) =>
                             matches,
                     },
+                },
+                {
+                    provide: ParentalLockService,
+                    useValue: { version: () => 0 },
                 },
                 {
                     provide: DashboardDataService,

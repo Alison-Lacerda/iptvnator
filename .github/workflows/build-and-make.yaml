@@ -551,6 +551,10 @@ jobs:
                   done
 
                   apt_options=(-o Acquire::Retries=1 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30)
+                  extra_packages=()
+                  if [[ "${STABLE_APPIMAGE_UPDATES}" == true ]]; then
+                      extra_packages+=(zsync)
+                  fi
                   # Per-request limits alone do not bound a stalled APT acquire process.
                   sudo timeout --kill-after=10s 5m apt-get "${apt_options[@]}" --error-on=any update
                   sudo timeout --kill-after=10s 10m apt-get "${apt_options[@]}" install --no-install-recommends -y \
@@ -571,7 +575,8 @@ jobs:
                       snapd \
                       squashfs-tools \
                       xauth \
-                      xvfb
+                      xvfb \
+                      "${extra_packages[@]}"
 
             - name: Configure Flatpak build runtime
               if: matrix.os == 'linux' && matrix.linux_profile == 'flatpak'
@@ -579,7 +584,7 @@ jobs:
                   set -euo pipefail
 
                   flatpak remote-add --if-not-exists --user flathub https://flathub.org/repo/flathub.flatpakrepo
-                  flatpak install --user -y flathub org.freedesktop.Platform//24.08 org.freedesktop.Sdk//24.08
+                  flatpak install --user -y flathub org.freedesktop.Platform//26.08 org.freedesktop.Sdk//26.08
 
             - name: Select Linux packaging targets for CI profile
               if: matrix.os == 'linux'
@@ -679,6 +684,7 @@ jobs:
                       'tools/embedded-mpv/patches/mpv/0001-ao_coreaudio-cleanup-ao-on-init-failure.patch',
                       'tools/embedded-mpv/patches/mpv/0002-ao_coreaudio-register-hotplug-after-successful-audiounit-init.patch',
                       'tools/embedded-mpv/patches/mpv/0003-meson-build-utils-mac-for-apple-audio-outputs.patch',
+                      'tools/embedded-mpv/patches/mpv/0004-meson-videotoolbox-gl-interop-with-plain-gl.patch',
                       'tools/embedded-mpv/stage-macos-runtime.mjs'
                     );
                     try {
@@ -852,10 +858,6 @@ jobs:
                       fi
                       ;;
                   esac
-
-            - name: Validate AppStream metadata
-              if: matrix.os == 'linux'
-              run: appstreamcli validate --pedantic --no-net apps/electron-backend/linux/com.fourgray.iptvnator.metainfo.xml
 
             - name: Build website for AppStream
               if: matrix.os == 'linux'
@@ -1089,6 +1091,17 @@ jobs:
 
                   validate_stapled_ticket
 
+            - name: Prepare stable AppImage updates
+              if: env.STABLE_APPIMAGE_UPDATES == 'true'
+              env:
+                  GH_TOKEN: ${{ github.token }}
+              run: |
+                  tools="${RUNNER_TEMP}/appimage-tools"
+                  node tools/packaging/appimage-updates.mjs prepare "${tools}"
+                  echo "APPIMAGE_TOOLS_PATH=${tools}" >> "${GITHUB_ENV}"
+                  # Snap's core22 builder otherwise looks for legacy AppImage tools in that directory.
+                  echo "MKSQUASHFS_PATH=/usr/bin/mksquashfs" >> "${GITHUB_ENV}"
+
             - name: Make Electron app
               if: matrix.os != 'macos' || github.event_name == 'pull_request'
               env:
@@ -1101,6 +1114,10 @@ jobs:
                   IPTVNATOR_REQUIRE_EMBEDDED_MPV: ${{ (matrix.os == 'linux' || matrix.os == 'windows' || (matrix.os == 'macos' && github.event_name == 'pull_request')) && '1' || '0' }}
               run: pnpm run make:app -- --publishPolicy=never
 
+            - name: Validate AppStream metadata
+              if: matrix.os == 'linux'
+              run: appstreamcli validate --pedantic --no-net dist/packaging/com.fourgray.iptvnator.metainfo.xml
+
             - name: Verify packaged worker layout
               shell: bash
               env:
@@ -1111,6 +1128,31 @@ jobs:
                   # after the macOS Embedded MPV artifacts are built and manually tested.
                   IPTVNATOR_REQUIRE_EMBEDDED_MPV: ${{ (matrix.os == 'linux' || matrix.os == 'windows' || (matrix.os == 'macos' && (startsWith(github.ref, 'refs/tags/v') || github.event_name == 'pull_request' || github.ref == 'refs/heads/master'))) && '1' || '0' }}
               run: pnpm run verify:package-layout -- "$PACKAGE_OS" "$PACKAGE_ARCH"
+
+            - name: Run packaged macOS native-view smoke
+              if: matrix.os == 'macos'
+              timeout-minutes: 20
+              env:
+                  APP_BUNDLE: ${{ github.workspace }}/dist/executables/${{ matrix.arch == 'x64' && 'mac' || 'mac-arm64' }}/IPTVnator.app
+              run: |
+                  # PR packages are unsigned, and Apple silicon refuses to start
+                  # them. The uploaded dmg and zip were built before this.
+                  if [ "${GITHUB_EVENT_NAME}" = pull_request ]; then
+                      codesign --force --deep --sign - "${APP_BUNDLE}"
+                  fi
+                  IPTVNATOR_E2E_PACKAGED_EXECUTABLE="${APP_BUNDLE}/Contents/MacOS/IPTVnator" \
+                      pnpm nx run electron-backend-e2e:packaged-native-view-smoke \
+                      --skip-nx-cache --output-style=static
+
+            - name: Upload packaged macOS native-view smoke diagnostics
+              if: always() && matrix.os == 'macos'
+              uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+              with:
+                  name: packaged-native-view-smoke-${{ matrix.arch }}
+                  path: |
+                      dist/playwright-report/electron-backend-e2e/packaged-native-view-smoke/
+                      dist/test-results/electron-backend-e2e/packaged-native-view-smoke/
+                  retention-days: 7
 
             - name: Make marker-only foreign-architecture DEB packages
               if: matrix.os == 'linux' && matrix.linux_profile == 'system'
@@ -1250,6 +1292,10 @@ jobs:
                               --artifact "${artifact}" --profile portable
                   done
                   test "${found}" = true
+
+            - name: Generate AppImage zsync files
+              if: env.STABLE_APPIMAGE_UPDATES == 'true'
+              run: node tools/packaging/appimage-updates.mjs generate dist/executables
 
             - name: Verify Snap payloads and strict-confinement runtime
               if: matrix.os == 'linux' && matrix.linux_profile == 'portable'
@@ -1547,6 +1593,7 @@ jobs:
                   name: linux-portable-artifacts
                   path: |
                       dist/executables/*.AppImage
+                      dist/executables/*.AppImage.zsync
                       dist/executables/*.snap
                       dist/executables/**/latest-linux*.yml
                       dist/executables/**/nightly-linux*.yml
@@ -1578,6 +1625,8 @@ jobs:
 
     build-linux:
         name: Build on ${{ matrix.os }} ${{ matrix.arch }} (${{ matrix.linux_profile }})
+        env:
+            STABLE_APPIMAGE_UPDATES: ${{ matrix.linux_profile == 'portable' && github.repository == '4gray/iptvnator' && startsWith(github.ref, 'refs/tags/v') }}
         needs:
             - linux-embedded-mpv-runtime
             - nightly-version
@@ -1659,13 +1708,14 @@ jobs:
 
             - name: Build and package the TV app
               env:
+                  TV_NIGHTLY_VERSION: ${{ needs.nightly-version.outputs.version }}
                   CI: true
                   NX_TASKS_RUNNER_DYNAMIC_OUTPUT: false
               run: pnpm nx run tv:package --skip-nx-cache --output-style=static
 
-            # One asset name per release, independent of the manifest version
-            # inside the package: iptvnator-tv-webos-<release or nightly version>.ipk
-            - name: Name the IPK after the release
+            # Nightly keeps its native webOS filename so older master builds
+            # with the Stable app ID cannot enter the separate catalog.
+            - name: Stage the webOS release asset
               shell: bash
               env:
                   NIGHTLY_VERSION: ${{ needs.nightly-version.outputs.version }}
@@ -1673,7 +1723,6 @@ jobs:
                   set -euo pipefail
                   shopt -s nullglob
 
-                  VERSION="${NIGHTLY_VERSION:-$(node -p "require('./package.json').version")}"
                   packages=(dist/tv-package/*.ipk)
                   if [ "${#packages[@]}" -ne 1 ]; then
                       echo "::error::Expected exactly one IPK in dist/tv-package, found ${#packages[@]}."
@@ -1681,7 +1730,13 @@ jobs:
                   fi
 
                   mkdir -p dist/tv-webos-release
-                  cp "${packages[0]}" "dist/tv-webos-release/iptvnator-tv-webos-${VERSION}.ipk"
+                  if [ -n "${NIGHTLY_VERSION}" ]; then
+                      [[ "${packages[0]}" == dist/tv-package/com.iptvnator.tv.nightly_*_all.ipk ]]
+                      cp "${packages[0]}" dist/tv-webos-release/
+                  else
+                      VERSION="$(node -p "require('./package.json').version")"
+                      cp "${packages[0]}" "dist/tv-webos-release/iptvnator-tv-webos-${VERSION}.ipk"
+                  fi
                   ls -l dist/tv-webos-release
 
             - name: Upload webOS package
@@ -1694,6 +1749,8 @@ jobs:
 
     create-release:
         name: Create Draft Release
+        outputs:
+            nightly: ${{ steps.publish-nightly.outputs.published }}
         needs:
             - nightly-version
             - build-cross-platform
@@ -1995,6 +2052,7 @@ jobs:
                       artifacts/linux-system-artifacts/*.pacman
                       artifacts/linux-system-artifacts/*.pkg.tar.*
                       artifacts/linux-portable-artifacts/*.AppImage
+                      artifacts/linux-portable-artifacts/*.AppImage.zsync
                       artifacts/linux-portable-artifacts/*.snap
                       artifacts/linux-portable-artifacts/latest-linux*.yml
                       artifacts/linux-portable-artifacts/*.blockmap
@@ -2162,6 +2220,7 @@ jobs:
             # order, so a nightly that is older than the newest published one
             # is dropped instead of becoming the feed's newest entry.
             - name: Publish nightly release
+              id: publish-nightly
               if: steps.nightly-meta.outputs.publish == 'true'
               shell: bash
               env:
@@ -2183,6 +2242,11 @@ jobs:
                       exit 0
                   fi
 
+                  ipks=(artifacts/tv-webos-artifacts/com.iptvnator.tv.nightly_*_all.ipk)
+                  if [ "${#ipks[@]}" -ne 1 ]; then
+                      echo "::error::Expected exactly one Nightly webOS package."
+                      exit 1
+                  fi
                   for required in \
                       artifacts/nightly-mac.yml \
                       artifacts/windows-artifacts/nightly.yml \
@@ -2224,6 +2288,7 @@ jobs:
                   if [ -n "${EXISTING}" ]; then
                       if [ "$(jq -r '.draft' <<< "${EXISTING}")" != "true" ]; then
                           echo "::notice::${TAG} is already published in ${NIGHTLY_REPOSITORY}; nothing to do for this re-run."
+                          echo "published=true" >> "${GITHUB_OUTPUT}"
                           exit 0
                       fi
                       DRAFT_ID="$(jq -r '.id' <<< "${EXISTING}")"
@@ -2239,6 +2304,7 @@ jobs:
                       --notes-file "${NOTES_FILE}"
                   gh release edit "${TAG}" --repo "${NIGHTLY_REPOSITORY}" --draft=false --prerelease
 
+                  echo "published=true" >> "${GITHUB_OUTPUT}"
                   echo "Published ${TAG} to ${NIGHTLY_REPOSITORY} with ${#assets[@]} assets."
 
             - name: Prune old nightly releases
@@ -2257,3 +2323,20 @@ jobs:
                           echo "Deleting nightly ${tag} (keeping the newest ${NIGHTLY_KEEP_RELEASES})."
                           gh release delete "${tag}" --repo "${NIGHTLY_REPOSITORY}" --cleanup-tag --yes
                       done
+
+    refresh-nightly-pages:
+        name: Refresh the Nightly Homebrew repository
+        needs: create-release
+        # An old release can fail to prune after the new IPK is public.
+        if: >-
+            ${{ !cancelled() && needs.create-release.outputs.nightly == 'true' &&
+                github.event_name == 'push' && github.ref == 'refs/heads/master' &&
+                github.repository == '4gray/iptvnator' }}
+        runs-on: ubuntu-latest
+        permissions:
+            actions: write
+        steps:
+            - name: Refresh both catalogs from published releases
+              env:
+                  GH_TOKEN: ${{ github.token }}
+              run: gh workflow run deploy-website.yml --repo "$GITHUB_REPOSITORY" --ref master

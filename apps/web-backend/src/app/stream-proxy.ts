@@ -410,7 +410,11 @@ function buildUpstreamRequestHeaders(
     saved: StreamProxyHeaders
 ): Record<string, string> {
     const headers: Record<string, string> = {};
-    if (saved.userAgent) headers['User-Agent'] = saved.userAgent;
+    // Node omits User-Agent. Keep the media client's identity when the
+    // playlist has no override, without forwarding cookies or page headers.
+    const userAgent =
+        saved.userAgent ?? sanitizeHeaderValue(req.get('user-agent'), 1024);
+    if (userAgent) headers['User-Agent'] = userAgent;
     if (saved.referer) headers['Referer'] = saved.referer;
     if (saved.origin) headers['Origin'] = saved.origin;
 

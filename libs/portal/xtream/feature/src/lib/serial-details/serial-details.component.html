@@ -71,10 +71,10 @@
             />
             <app-vod-more-menu
                 [tmdbMatch]="tmdbMatch()"
-                [sections]="menu.sections()"
+                [sections]="explore.withMenu(menu.sections())"
                 [label]="'PORTALS.DETAIL.MORE_ACTIONS' | translate"
                 testId="series-more-menu"
-                (selected)="menu.run($event)"
+                (selected)="explore.handle($event) || menu.run($event)"
             />
         </ng-template>
 
@@ -84,6 +84,7 @@
                 [playbackSessionKey]="playbackSessionKey()"
                 [playback]="playback"
                 [episodeMetadata]="inlineEpisodeMetadata()"
+                [seriesTmdbId]="tmdbMatch()?.tmdbId ?? null"
                 [seriesTitle]="item.info.name"
                 [seriesNavigation]="inlineSeriesNavigation()"
                 [upNextEpisodes]="upNextEpisodes()"
@@ -151,20 +152,12 @@
         </div>
     </app-portal-detail-shell>
 } @else if (detailsError() || detailsStalled()) {
-    <app-portal-detail-shell
-        [errorMessage]="
-            detailsError() ?? ('PORTALS.DETAILS_LOAD_FAILED' | translate)
-        "
-        (backClicked)="goBack()"
-    >
-        <app-detail-action-button
-            hero-error-actions
-            [label]="'RETRY' | translate"
-            icon="refresh"
-            testId="details-retry"
-            (pressed)="retryDetails()"
-        />
-    </app-portal-detail-shell>
+    <app-xtream-detail-load-error
+        type="series"
+        [contentId]="addressedSeriesId()"
+        (retry)="retryDetails()"
+        (back)="goBack()"
+    />
 } @else {
     <app-portal-detail-shell [isLoading]="true" (backClicked)="goBack()">
         <!-- The episodes section's place under the hero skeleton, so the

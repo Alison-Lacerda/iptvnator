@@ -328,10 +328,11 @@ For the desktop-hosting shot, also build `web-backend:build` and
 the server stopped and shows no access code. The parental-lock shot leaves
 both PIN fields empty.
 
-For the release 0.25 dashboard and detail showcase, run
+For the dashboard and detail showcase, run
 `pnpm release:screenshots --cinematic --release v0-25` after the standard
-capture. This overlays four screenshot pairs using committed original artwork
-and a synthetic offline metadata cache. The default capture keeps enrichment
+capture. This overlays five screenshot pairs using local original artwork
+and a synthetic offline metadata cache. These include a discovery view with
+recent additions, recommendations and weekly trends. The default capture keeps enrichment
 disabled; the explicit preset accepts only its invalid fixture key and retains
 the external-request and personal-database guards. Saved prompts, the interactive
 `pnpm demo:cinematic` / `pnpm demo:cinematic:live` launchers and validation commands are in the
@@ -419,7 +420,7 @@ pre-publication gate after publication would claim a boundary already crossed.
 
 ### Required asset set
 
-28 assets: the 27 of a real complete matrix build plus the LG webOS TV package. When the build matrix
+The stable release requires 31 assets. When the build matrix
 in `.github/workflows/build-and-make.yaml` gains or loses a target, update
 `requiredAssetRules()` in the same PR.
 
@@ -428,7 +429,7 @@ in `.github/workflows/build-and-make.yaml` gains or loses a target, update
 | macOS | `-mac-{x64,arm64}.{dmg,zip}` + a `.blockmap` for each (8) |
 | Windows | `-windows-x64-setup.exe` + `.blockmap` (2) |
 | DEB | `-linux-{amd64,arm64,armv7l}.deb` (3) |
-| AppImage | `-linux-{x86_64,arm64,armv7l}.AppImage` (3) |
+| AppImage | `-linux-{x86_64,arm64,armv7l}.AppImage` and a matching `.AppImage.zsync` for each (6) |
 | Snap | `-linux-{amd64,armhf}.snap` (2) |
 | RPM | `-linux-x86_64.rpm` (1) |
 | Flatpak | `-linux-x86_64.flatpak` (1) |
@@ -438,9 +439,11 @@ in `.github/workflows/build-and-make.yaml` gains or loses a target, update
 | LG webOS TV | `iptvnator-tv-webos-<version>.ipk` (1) |
 
 The webOS IPK comes from the `build-tv-webos` job (`pnpm nx run tv:package`),
-unsigned, for Developer Mode installs; its file name carries the release (or
-nightly) version, not the package manifest's own version. Samsung Tizen WGTs
-are not built: each one must be signed for the viewer's own TV.
+unsigned, for Developer Mode or Homebrew Channel installs. The Stable webOS app
+and service take their version from the root `package.json`. Master pushes use
+the [separate Nightly package](#nightly-homebrew-channel-repository).
+Samsung Tizen WGTs require a certificate for the viewer's TV and are built
+locally.
 
 Electron Builder has shipped both pacman artifact shapes, so either satisfies
 that rule. Rules compare plain strings rather than a regex built from the
@@ -487,6 +490,9 @@ package. Electron Builder uses the same checksums when it reads the cache.
 
 ## AppImage external-manager metadata
 
+All Linux targets inherit `linux.category` from `electron-builder.json`.
+The desktop entry pairs `Video` with its required `AudioVideo` category.
+
 `electron-builder.json` scopes `X-AppImage-Name`, `X-AppImage-Homepage` and
 `X-AppImage-UpdateURL` to `appImage.desktop.entry`. The source URL is the
 canonical GitHub repository. AppManager 3.8.0 reads these URL fields and can
@@ -504,13 +510,35 @@ omitted: a single runner-wide value would mislabel this multi-architecture
 target. Version, preserved desktop defaults and format isolation are checked
 through the installed builder in `electron-package-identity.test.mjs`.
 
-This metadata enables AppManager's full-download workflow. It does not embed
-AppImageUpdate `.upd_info`, generate `.zsync`, or change Electron's existing
-`latest-linux*.yml` and embedded blockmap update path. The required release
-asset set remains unchanged. Gear Lever/AppImageUpdate delta compatibility
-is not implied. An older AppImage needs a first manual or built-in update,
-or a manually configured AppManager source, to acquire these fields. Use one
-updater at a time for a manager-owned installation.
+All AppImages use Electron Builder's static AppImage toolset `1.0.3`
+(`toolsets.appimage` in `electron-builder.json`). The launcher no longer loads
+`libfuse.so.2` from the host. Normal mounting still requires access to FUSE.
+The toolset places `mksquashfs` at its root and the launchers under `runtimes/`.
+Its `runtime-arm32` produces the `armv7l` release asset.
+
+Stable AppImages also support [AppImageUpdate](https://github.com/AppImageCommunity/AppImageUpdate#update-information-overview).
+The portable Linux job on official release tags stages a private copy of
+the same verified toolset under `RUNNER_TEMP`. Before packaging,
+`tools/packaging/appimage-updates.mjs` fills each runtime's empty ELF
+`.upd_info` section with
+`gh-releases-zsync|4gray|iptvnator|latest|iptvnator-*-linux-<arch>.AppImage.zsync`.
+The architecture matches the release filename. `APPIMAGE_TOOLS_PATH` selects
+the copy so Electron Builder computes its embedded blockmap and
+`latest-linux*.yml` hashes over the correct bytes. Keep the cached runtimes
+and finished AppImages unchanged.
+
+The same portable pass builds core22 Snaps. Set `MKSQUASHFS_PATH` to
+`/usr/bin/mksquashfs` from the runner's `squashfs-tools` package when staging
+AppImage tools. Otherwise Electron Builder's Snap target tries to resolve
+its legacy FUSE2 tools under `APPIMAGE_TOOLS_PATH`.
+
+After packaging, the job verifies each embedded source with `readelf` and
+uses `zsyncmake` from Ubuntu's `zsync` package to create the three control
+files. Each references the adjacent versioned AppImage by filename. Nightly
+and test builds omit this stable release source and the control files.
+Older AppImages need one manual or built-in update to acquire the source.
+Use one updater at a time for a manager-owned installation. Download savings
+depend on the blocks shared between releases and the client's range support.
 
 References: [AppImage desktop keys](https://docs.appimage.org/reference/desktop-integration.html),
 [AppManager desktop parser](https://github.com/kem-a/AppManager/blob/v3.8.0/src/core/desktop_entry.vala),
@@ -549,7 +577,11 @@ merge tree or `test-pr-<n>` draft. It does not require a packaging-related diff.
 The standalone website check builds the site with offline release data and checks the
 four nonempty PNG files at their published paths. Every Linux packaging
 profile performs the same screenshot check and validates the AppStream XML
-and packaged metadata.
+and packaged metadata. The builder metadata target writes the Flatpak AppStream
+file to `dist/packaging`. Its first release uses the package version and the
+date from the release index or nightly version. For other development builds,
+the date of the latest indexed release supplies a reproducible base date.
+Linux CI validates that generated file after packaging.
 
 Every non-fork PR build publishes its artifacts to a rolling **draft** release
 tagged `test-pr-<n>`; a non-PR, non-tag build (a dispatch on a branch) uses
@@ -654,8 +686,11 @@ frontend and backend builds and before electron-builder reads it
 **In the app.** `Settings.updateChannel` (`stable` / `nightly`, default
 `stable`) is a normal renderer setting mirrored into the main-process config
 by `SETTINGS_UPDATE` (`APP_UPDATE_CHANNEL`), because the startup check runs
-before the renderer exists. `AppUpdateService` re-points electron-updater on
-every check (`app-update-feed.ts`): the GitHub feed URL of the channel's
+before the renderer exists. `AppUpdateService` creates and configures the
+updater with its first check, download or install, so electron-updater is not
+evaluated while the window loads
+([startup work](performance-journeys.md#startup-work-before-the-first-card)).
+It re-points electron-updater on every check (`app-update-feed.ts`): the GitHub feed URL of the channel's
 repository, `allowPrerelease` only for nightly, the channel name (`nightly`,
 or the explicit `latest` for stable — the setter refuses `null` once set),
 and `allowDowngrade = false` reset afterwards, since assigning a channel
@@ -743,6 +778,42 @@ root-owned sticky directory. Temporary siblings are writable, while the sticky
 bit prevents the unprivileged uploader from replacing the root-owned inputs.
 The original verified snapshot stays sealed; upload filenames are enumerated
 only from that snapshot, never from the writable scratch directory.
+
+### Nightly Homebrew Channel repository
+
+On master pushes the TV job receives `TV_NIGHTLY_VERSION` from the same
+`nightly-version` job as desktop. It builds `IPTVnator TV Nightly` with ID
+`com.iptvnator.tv.nightly` and the matching `.service`. The numeric webOS
+version uses the major, minor and workflow run number. For example,
+`0.26.1-nightly.20261201.1234` produces `com.iptvnator.tv.nightly_0.26.1234_all.ipk`.
+Settings > About also shows the full nightly version and Git revision.
+
+The existing nightly publisher requires the separate IPK. After publication
+`refresh-nightly-pages` dispatches `deploy-website.yml` on `master`, even if
+cleanup of old releases subsequently fails.
+Every Pages deploy regenerates [Nightly](https://4gray.github.io/iptvnator/webos/nightly/repo.json)
+and Stable together. The generator selects the highest numeric published
+nightly tag in `4gray/iptvnator-nightly` and checks the IPK digest, ID and
+version. Before the first separate package is published, older nightlies
+using the Stable ID are excluded. Nightly asset links expire when their
+release is pruned. Refresh Homebrew Channel to load a current link.
+
+### Stable Homebrew Channel repository
+
+When a stable release is published, `refresh-stable-pages.yml` dispatches
+`deploy-website.yml` on `master`, the branch allowed by the Pages environment.
+Every site deployment regenerates [the catalog](https://4gray.github.io/iptvnator/webos/repo.json)
+after the cached website build. It follows GitHub's latest published stable
+release so re-running an older workflow cannot select an old tag.
+
+`tools/release/webos-repository.mjs` checks the release asset's SHA-256 and
+reads the icon and app metadata from the IPK. The versioned GitHub Releases
+link keeps cached catalogs usable after a site deployment. The catalog advertises the
+installed version (0.1.25 for the historical v0.26.0 IPK, the release version
+thereafter). Missing or mismatched assets stop deployment before upload and
+leave the live site intact. Check the Pages run after publication. To retry,
+run `gh workflow run deploy-website.yml --ref master` and verify the catalog,
+icon and package URLs once deployment completes.
 
 ## Validation
 

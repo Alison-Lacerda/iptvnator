@@ -1,4 +1,9 @@
-import { createServer, type RequestListener, type Server } from 'node:http';
+import {
+    createServer,
+    type IncomingMessage,
+    type RequestListener,
+    type Server,
+} from 'node:http';
 import {
     createServer as createTlsServer,
     type ServerOptions,
@@ -7,13 +12,31 @@ import { BlockList } from 'node:net';
 import { networkInterfaces } from 'node:os';
 import type { Express } from 'express';
 import { markHostedIngress, markHostedLan } from './hosted-ingress';
+import { isWebOsHostedRequest } from './hosted-tv-oauth-request';
+
+// webOS app IDs from the stable and nightly package manifests. The packaged
+// app needs API CORS, not access to browser pages or owner-only endpoints.
+const packagedTvOrigins = new Set([
+    'file://com.iptvnator.tv.prototype-webos',
+    'file://com.iptvnator.tv.nightly-webos',
+]);
+
+function allowedOrigin(request: IncomingMessage, expected: string) {
+    const origin = request.headers.origin;
+    return (
+        !origin ||
+        origin === expected ||
+        (packagedTvOrigins.has(origin) && request.url?.startsWith('/api/'))
+    );
+}
 
 export function listenHosted(
     app: Express,
     host: string,
     port: number,
     httpsOrigin?: URL,
-    tls?: ServerOptions
+    tls?: ServerOptions,
+    cloudflare = false
 ): Promise<Server> {
     const lan = host !== '127.0.0.1';
     const peers = new BlockList();
@@ -39,18 +62,18 @@ export function listenHosted(
     }
     const handle: RequestListener = (request, response) => {
         const authority = `${host}:${request.socket.localPort}`;
-        const origin = request.headers.origin;
         const local =
             !httpsOrigin &&
             request.headers.host === authority &&
-            (!origin || origin === `http://${authority}`);
+            allowedOrigin(request, `http://${authority}`);
         // The configured proxy connects over loopback and preserves Host.
         // Forwarded headers do not decide whether a request is trusted.
         const proxied =
             (tls || (!lan && request.socket.remoteAddress === '127.0.0.1')) &&
             httpsOrigin !== undefined &&
             request.headers.host === httpsOrigin.host &&
-            (!origin || origin === httpsOrigin.origin);
+            (allowedOrigin(request, httpsOrigin.origin) ||
+                (cloudflare && isWebOsHostedRequest(request)));
         // Reject unrelated browser origins and DNS rebinding to this listener.
         if (
             (lan &&

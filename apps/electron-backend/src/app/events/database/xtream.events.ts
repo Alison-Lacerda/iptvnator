@@ -6,6 +6,7 @@
 import { ipcMain } from 'electron';
 import { requestWorkerWithEvents } from './worker-events.utils';
 import { createLogger } from '@iptvnator/shared/logging';
+import { handleBridgeInvoke } from '../bridge-invoke-handler';
 
 const logger = createLogger('Database');
 
@@ -16,7 +17,8 @@ ipcMain.handle(
         playlistId: string,
         operationId?: string,
         contentTypes?: import('@iptvnator/shared/interfaces').XtreamContentType[],
-        startupCondition?: import('@iptvnator/shared/interfaces').XtreamStartupRefreshCondition
+        startupCondition?: import('@iptvnator/shared/interfaces').XtreamStartupRefreshCondition,
+        retainRows?: boolean
     ) => {
         try {
             // Recovery is parked in DOM storage before this destructive IPC.
@@ -32,6 +34,7 @@ ipcMain.handle(
                     ...(startupCondition === undefined
                         ? {}
                         : { startupCondition }),
+                    ...(retainRows === true ? { retainRows } : {}),
                 }
             );
         } catch (error) {
@@ -41,8 +44,9 @@ ipcMain.handle(
     }
 );
 
-ipcMain.handle(
-    'DB_RESTORE_XTREAM_USER_DATA',
+handleBridgeInvoke(
+    ipcMain,
+    'dbRestoreXtreamUserData',
     async (
         event,
         playlistId: string,

@@ -2,9 +2,10 @@ import { expect, test, type Page } from '@playwright/test';
 import { workspaceRoot } from '@nx/devkit';
 import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
-import { addSource, nav, start } from './helpers';
+import { backFromPlayback, addSource, nav, start } from './helpers';
 import { prepareLiveMedia } from './live-media';
 import { enableMarketingTmdb } from './marketing-tmdb';
+import { expectMarketingHome, seedMarketingActivity } from './marketing-home';
 
 /**
  * Captures the TV design review screens (24 plus two menus) at 1920×1080 with the
@@ -76,7 +77,7 @@ test.describe('TV design review capture', () => {
         await expect(page.locator('.hero h1')).not.toHaveText(
             'Make yourself at home.'
         );
-        await page.locator('.hero button').first().focus();
+        await expectMarketingHome(page);
         await shot(page, '05-home-hero');
         const firstRailCard = page.locator('.rail .poster-card').first();
         await firstRailCard.focus();
@@ -110,11 +111,12 @@ test.describe('TV design review capture', () => {
         await shot(page, '39-series-episode-options');
         await page.keyboard.press('Escape');
 
+        await seedMarketingActivity(page);
         await nav(page, 'Home');
         const live = await prepareLiveMedia(page);
         await shot(page, '13-live-channel-list');
-        await page.locator('.channel-pane-header button').click();
-        await expect(page.locator('.live-category').first()).toBeVisible();
+        await page.keyboard.press('ArrowLeft');
+        await expect(page.locator('.live-category').first()).toBeFocused();
         await shot(page, '12-live-categories');
         await page.locator('[data-focus="live-category:"]').click();
         await page.locator('.channel').first().click();
@@ -166,7 +168,7 @@ test.describe('TV design review capture', () => {
         await page.getByLabel('Playback position').focus();
         await shot(page, '32-movie-player-controls');
         await page.getByRole('button', { name: 'Pause', exact: false }).click();
-        await page.keyboard.press('Escape');
+        await backFromPlayback(page);
         // The 30 s sample may have ended during the captures, so play it once
         // more from the start and stop at 8 s for a meaningful resume state.
         // Start over exists while in progress; a finished sample offers Watch again.
@@ -186,7 +188,7 @@ test.describe('TV design review capture', () => {
             .toBeGreaterThanOrEqual(8);
         // Back stops playback and saves the position.
         await page.mouse.move(1900, 1070);
-        await page.keyboard.press('Escape');
+        await backFromPlayback(page);
         await expect(page.locator('.detail-hero h1')).toBeVisible();
         await page.locator('[data-focus="detail-play"]').focus();
         await shot(page, '33-movie-detail-resume-state');
@@ -207,7 +209,7 @@ test.describe('TV design review capture', () => {
         await page.locator('.poster-card').first().focus();
         await shot(page, '36-search-results');
         await nav(page, 'Home');
-        await page.locator('.hero button').first().focus();
+        await expectMarketingHome(page, true);
         await shot(page, '37-home-with-resume');
     });
 });

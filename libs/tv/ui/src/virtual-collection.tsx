@@ -1,5 +1,6 @@
 import { cloneElement, VNode } from 'preact';
 import { useLayoutEffect, useRef, useState } from 'preact/hooks';
+import { measureVirtualGrid, type VirtualLayout } from './virtual-grid-metrics';
 
 const windowRow = (index: number, columns: number) =>
     Math.max(0, Math.floor(index / columns) - 2);
@@ -7,6 +8,36 @@ const itemIndex = (element: HTMLElement) =>
     element.dataset.virtualIndex ??
     element.closest<HTMLElement>('[data-episode-index]')?.dataset.episodeIndex;
 
+function useVisibleWindow(
+    count: number,
+    windowed: { row: number; columns: number },
+    rows: number,
+    onWindow?: (start: number, end: number) => void
+) {
+    const row = Math.min(
+        windowed.row,
+        Math.max(0, Math.ceil(count / windowed.columns) - rows)
+    );
+    const start = row * windowed.columns;
+    const end = Math.min(count, start + rows * windowed.columns);
+    const latest = useRef(onWindow);
+    latest.current = onWindow;
+    useLayoutEffect(() => latest.current?.(start, end), [start, end]);
+    return { row, start, end };
+}
+function columnsForLayout(layout: VirtualLayout) {
+    return layout === 'channels'
+        ? 1
+        : layout === 'episodes' || layout === 'stations'
+          ? innerWidth <= 900
+              ? 2
+              : 3
+          : innerWidth <= 900
+            ? 3
+            : innerWidth <= 1400
+              ? 5
+              : 6;
+}
 /** Window the DOM while retaining loaded data and stable scroll coordinates. */
 export function VirtualCollection<T extends { id: string }>({
     items,
@@ -17,32 +48,23 @@ export function VirtualCollection<T extends { id: string }>({
     loadMore = () => undefined,
     restoreKey = '',
     restoreScroll,
+    onWindow,
     render,
 }: {
     items: T[];
-    layout?: 'posters' | 'channels' | 'episodes' | 'stations';
+    layout?: VirtualLayout;
     more?: boolean;
     busy?: boolean;
     error?: string;
     loadMore?: () => void;
     restoreKey?: string;
     restoreScroll?: number;
+    onWindow?: (start: number, end: number) => void;
     render: (item: T, index: number) => VNode;
 }) {
     const outer = useRef<HTMLDivElement>(null);
     const grid = useRef<HTMLDivElement>(null);
-    const initialColumns =
-        layout === 'channels'
-            ? 1
-            : layout === 'episodes' || layout === 'stations'
-              ? innerWidth <= 900
-                  ? 2
-                  : 3
-              : innerWidth <= 900
-                ? 3
-                : innerWidth <= 1400
-                  ? 5
-                  : 6;
+    const initialColumns = columnsForLayout(layout);
     const [windowed, setWindow] = useState(() => ({
         row: windowRow(
             items.findIndex((x) => x.id === restoreKey),
@@ -57,20 +79,18 @@ export function VirtualCollection<T extends { id: string }>({
     const latest = useRef({ items, more, busy, error, loadMore, windowed });
     latest.current = { items, more, busy, error, loadMore, windowed };
     const rows = layout === 'channels' ? 20 : 10;
-    // A shorter list, such as the first page of a replaced one, still renders
-    // rows: measuring the window needs a rendered item.
-    const row = Math.min(
-        windowed.row,
-        Math.max(0, Math.ceil(items.length / windowed.columns) - rows)
+    const { start, end } = useVisibleWindow(
+        items.length,
+        windowed,
+        rows,
+        onWindow
     );
-    const start = row * windowed.columns;
-    const end = Math.min(items.length, start + rows * windowed.columns);
     const update = useRef<() => void>();
     useLayoutEffect(() => {
         const element = outer.current!;
         const root =
             layout === 'channels'
-                ? element.closest<HTMLElement>('.channels')!
+                ? element.closest<HTMLElement>('.channels, .category-list')!
                 : document.querySelector('main')!;
         if (restoreScroll !== undefined) root.scrollTop = restoreScroll;
         let frame = 0;
@@ -81,28 +101,9 @@ export function VirtualCollection<T extends { id: string }>({
             !!restoreKey;
         const measure = () => {
             const current = latest.current;
-            // Measure an item without focus: the focused card is scaled.
-            const first =
-                grid.current?.querySelector<HTMLElement>(
-                    '[data-virtual-index]:not(:focus):not(:focus-within)'
-                ) ??
-                grid.current?.querySelector<HTMLElement>(
-                    '[data-virtual-index]'
-                );
-            if (!first || !element.offsetWidth || !root.clientHeight) return;
-            const style = getComputedStyle(grid.current!);
-            const columns =
-                layout === 'channels'
-                    ? 1
-                    : style.gridTemplateColumns.split(' ').filter(Boolean)
-                          .length;
-            const gap =
-                parseFloat(style.rowGap) || (layout === 'channels' ? 9 : 0);
-            const track =
-                layout === 'episodes' ? parseFloat(style.gridAutoRows) : NaN;
-            const step =
-                (track > 0 ? track : first.getBoundingClientRect().height) +
-                gap;
+            const metrics = measureVirtualGrid(grid.current, layout);
+            if (!metrics || !element.offsetWidth || !root.clientHeight) return;
+            const { columns, step } = metrics;
             if (restoreChannel) {
                 const index = current.items.findIndex(
                     (item) => item.id === restoreKey

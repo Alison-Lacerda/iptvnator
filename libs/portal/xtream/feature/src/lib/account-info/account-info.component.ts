@@ -23,11 +23,13 @@ import {
     type AccountInfoText,
 } from '@iptvnator/portal/shared/ui';
 import { createLogger } from '@iptvnator/portal/shared/util';
-import { DataService, resetHostConnectivityGuard } from '@iptvnator/services';
+import { DataService } from '@iptvnator/services';
+import { resetHostConnectivityGuard } from '@iptvnator/services/host-connectivity-reset';
 import {
     isHostConnectivityFastFailMessage,
     resolveXtreamPortalStatus,
     type XtreamAccountInfoDialogData,
+    type XtreamAccountInfoDialogPlaylist,
 } from '@iptvnator/shared/interfaces';
 
 @Component({
@@ -47,7 +49,7 @@ export class AccountInfoComponent {
     private readonly xtreamStore = inject(XtreamStore);
     private readonly logger = createLogger('XtreamAccountInfo');
 
-    readonly currentPlaylist = computed(
+    readonly currentPlaylist = computed<XtreamAccountInfoDialogPlaylist | null>(
         () => this.data.playlist ?? this.xtreamStore.currentPlaylist()
     );
     readonly loadState = signal<AccountInfoLoadState>('loading');

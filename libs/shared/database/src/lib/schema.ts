@@ -1,10 +1,6 @@
 /**
  * Drizzle ORM schema for IPTVnator database
  * This schema defines the structure for Xtream Codes API data storage
- *
- * Single source of truth for database schema - used by:
- * - electron-backend (full read-write access)
- * - agent-backend (read-only access for AI queries)
  */
 
 import { sql } from 'drizzle-orm';
@@ -24,6 +20,7 @@ import {
 // them so `import * as schema from './schema'` keeps a complete namespace.
 export * from './epg-mapping.schema';
 export * from './vod-source-pins.schema';
+export * from './tmdb-metadata.schema';
 
 // Playlists table
 export const playlists = sqliteTable('playlists', {
@@ -79,6 +76,7 @@ export const categories = sqliteTable(
         name: text('name').notNull(),
         type: text('type', { enum: ['live', 'movies', 'series'] }).notNull(),
         xtreamId: integer('xtream_id').notNull(),
+        rawCategoryId: text('raw_category_id'),
         hidden: integer('hidden', { mode: 'boolean' }).default(false),
         // Parental lock index: derived from the renderer's lock store (the
         // source of truth, keyed by provider category id) and re-stamped by
@@ -110,6 +108,7 @@ export const content = sqliteTable(
         categoryId: integer('category_id')
             .notNull()
             .references(() => categories.id, { onDelete: 'cascade' }),
+        rawCategoryId: text('raw_category_id'),
         title: text('title').notNull(),
         rating: text('rating'),
         added: text('added'),
@@ -122,10 +121,18 @@ export const content = sqliteTable(
         tmdbId: integer('tmdb_id'),
         releaseYear: integer('release_year'),
         originalTitle: text('original_title'),
+        // Provider genre text of a movie or series row, verbatim ("Drama,
+        // Crime"); the catalog genre bar folds it onto known genres.
+        genre: text('genre'),
         epgChannelId: text('epg_channel_id'),
         tvArchive: integer('tv_archive'),
         tvArchiveDuration: integer('tv_archive_duration'),
         directSource: text('direct_source'),
+        // Position in the provider's list, written by a refresh that merged
+        // into kept rows. NULL on rows only ever imported: their row IDs
+        // already follow that order, so readers sort by
+        // `coalesce(provider_order, id)`.
+        providerOrder: integer('provider_order'),
         xtreamId: integer('xtream_id').notNull(),
         type: text('type', { enum: ['live', 'movie', 'series'] }).notNull(),
     },
@@ -456,33 +463,3 @@ export const recordings = sqliteTable(
 
 export type Recording = typeof recordings.$inferSelect;
 export type NewRecording = typeof recordings.$inferInsert;
-
-// TMDB metadata cache table.
-// Two row kinds share the table, discriminated by the lookup_key prefix:
-// - 'id:<tmdbId>'                 → full TMDB details payload (JSON)
-// - 'title:<normalized>|year:<y>' → search resolution; tmdb_id NULL means
-//                                   "no confident match" (negative cache)
-export const tmdbMetadata = sqliteTable(
-    'tmdb_metadata',
-    {
-        id: integer('id').primaryKey({ autoIncrement: true }),
-        mediaType: text('media_type', {
-            enum: ['movie', 'tv', 'person'],
-        }).notNull(),
-        lookupKey: text('lookup_key').notNull(),
-        language: text('language').notNull(),
-        tmdbId: integer('tmdb_id'),
-        payload: text('payload'),
-        fetchedAt: text('fetched_at').default(sql`CURRENT_TIMESTAMP`),
-    },
-    (table) => ({
-        lookupUnique: uniqueIndex('tmdb_metadata_lookup_unique').on(
-            table.mediaType,
-            table.lookupKey,
-            table.language
-        ),
-    })
-);
-
-export type TmdbMetadata = typeof tmdbMetadata.$inferSelect;
-export type NewTmdbMetadata = typeof tmdbMetadata.$inferInsert;

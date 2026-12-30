@@ -47,6 +47,15 @@ export function getDiagnosticSummaryKey(
     const evidence = getDiagnosticEvidence(issue);
     const status = evidence?.httpStatus ?? issue.httpStatus;
     if (
+        (issue.source === 'native' || issue.source === 'source') &&
+        issue.code === 'network-error' &&
+        (status === 401 || status === 403)
+    ) {
+        return issue.source === 'source'
+            ? 'SOURCE_SYNC.LOCKED'
+            : 'EXTERNAL_PLAYER.ERRORS.ACCESS_DENIED';
+    }
+    if (
         issue.code === 'network-error' &&
         evidence?.stage === 'segment' &&
         (status === 401 || status === 403)

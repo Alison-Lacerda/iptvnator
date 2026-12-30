@@ -22,6 +22,25 @@ const description = (issue: PlaybackDiagnostic) =>
     getDiagnosticDescriptionKey(issue, false, false);
 
 describe('evidence-backed diagnostic summaries', () => {
+    it.each([401, 403])(
+        'explains HTTP %i at registration or in the native player',
+        (httpStatus) => {
+            for (const source of ['native', 'source'] as const) {
+                expect(
+                    description({
+                        ...shaka(6001),
+                        source,
+                        code: 'network-error',
+                        httpStatus,
+                    })
+                ).toBe(
+                    source === 'source'
+                        ? 'SOURCE_SYNC.LOCKED'
+                        : 'EXTERNAL_PLAYER.ERRORS.ACCESS_DENIED'
+                );
+            }
+        }
+    );
     it('explains an explicitly unsupported app DRM configuration', () => {
         expect(
             description(

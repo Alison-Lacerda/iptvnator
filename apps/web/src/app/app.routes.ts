@@ -5,6 +5,7 @@ import {
     RuntimeCapabilitiesService,
     SettingsStore,
 } from '@iptvnator/services';
+import { isLabEnabled, type LabId } from '@iptvnator/shared/interfaces';
 import { WorkspaceStartupPreferencesService } from '@iptvnator/workspace/shell/util';
 import {
     serverAccessGuard,
@@ -86,6 +87,29 @@ const electronOnlyGlobalSearchGuard = () => {
 };
 
 /**
+ * A Settings → Labs experiment's route: with the lab off its URL leads to
+ * Settings → Labs, where it can be switched on.
+ */
+export function resolveLabRoute(
+    labs: () => unknown,
+    id: LabId,
+    router: Pick<Router, 'parseUrl'>
+) {
+    return isLabEnabled(labs(), id)
+        ? true
+        : router.parseUrl('/workspace/settings/labs');
+}
+
+// Guards run before the workspace's settings resolver: on a cold start the
+// lab would still read as off, so wait for the stored settings first.
+const labRouteGuard = (id: LabId) => async () => {
+    const settingsStore = inject(SettingsStore);
+    const router = inject(Router);
+    await settingsStore.loadSettings();
+    return resolveLabRoute(settingsStore.resolvedLabs, id, router);
+};
+
+/**
  * The focused recording detail depends on `RecordingsService`, whose list
  * never becomes authoritative without the recordings capability — the PWA
  * would render a permanently blank workspace instead of the not-found
@@ -145,6 +169,13 @@ export const routes: Routes = [
                     ),
             },
             {
+                path: 'sources/:sourceId/channels',
+                loadComponent: () =>
+                    import('@iptvnator/portal/channel-editor/feature').then(
+                        (c) => c.ChannelEditorPageComponent
+                    ),
+            },
+            {
                 path: 'playlists/:id',
                 loadChildren: () =>
                     import('@iptvnator/playlist/m3u/feature-player').then((m) =>
@@ -182,6 +213,30 @@ export const routes: Routes = [
                 loadComponent: () =>
                     import('./global-search-route.component').then(
                         (c) => c.GlobalSearchRouteComponent
+                    ),
+            },
+            {
+                path: 'explore',
+                canActivate: [labRouteGuard('explore')],
+                loadComponent: () =>
+                    import('./explore-route.component').then(
+                        (c) => c.ExploreRouteComponent
+                    ),
+            },
+            {
+                path: 'for-you',
+                canActivate: [labRouteGuard('forYou')],
+                loadComponent: () =>
+                    import('@iptvnator/workspace/dashboard/feature').then(
+                        (c) => c.ForYouComponent
+                    ),
+            },
+            {
+                path: 'sports',
+                canActivate: [labRouteGuard('sports')],
+                loadComponent: () =>
+                    import('./sports-route.component').then(
+                        (c) => c.SportsRouteComponent
                     ),
             },
             {

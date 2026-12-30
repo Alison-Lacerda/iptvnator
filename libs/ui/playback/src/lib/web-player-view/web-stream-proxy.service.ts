@@ -8,6 +8,24 @@ const STREAM_PROXY_CACHE_MAX_ENTRIES = 128;
 const STREAM_PATH =
     /^\/stream\/[A-Za-z0-9_-]{24,64}\/media(?:\.[a-z0-9]{1,8})?$/;
 
+/** Only the application's own media route may receive same-origin credentials. */
+export function isLocalStreamProxy(url: string): boolean {
+    if (typeof window === 'undefined') return false;
+    const target = parseBackendUrl(url, window.location.href);
+    if (!target || target.origin !== window.location.origin) return false;
+    const base = normalizeBackendBase(
+        window.__IPTVNATOR_CONFIG__?.BACKEND_URL?.trim() || '/api'
+    );
+    const backend = parseBackendUrl(`${base}/`, window.location.href);
+    if (
+        !backend ||
+        backend.origin !== target.origin ||
+        !target.pathname.startsWith(backend.pathname)
+    )
+        return false;
+    return STREAM_PATH.test(target.pathname.slice(backend.pathname.length - 1));
+}
+
 interface StreamTargetRegistrationResponse {
     readonly streamId: string;
     readonly path: string;

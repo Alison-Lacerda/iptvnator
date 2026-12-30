@@ -43,6 +43,15 @@ export interface SourceServerConnection {
 
 export interface SavedSourceServerConnection extends SourceServerConnection {
     hasToken: boolean;
+    name?: string;
+}
+
+export interface SourceLibraryChange {
+    action: 'inspect' | 'select' | 'save' | 'remove';
+    apiUrl: string;
+    name?: string;
+    token?: string;
+    previous?: SourceServerConnection;
 }
 
 export const TMDB_TRANSFER_CODE_LENGTH = 4;
@@ -107,7 +116,13 @@ export interface SourceServerRequest {
         | 'profile-create'
         | 'profile-update'
         | 'profile-delete'
-        | 'profile-unlock';
+        | 'profile-unlock'
+        | 'category-selection-read'
+        | 'category-selection-update';
+    categorySelection?: {
+        section: import('./category-selection/category-selection.contract').CategorySelectionSection;
+        patch?: import('./category-selection/category-selection.contract').CategorySelectionPatch;
+    };
     tmdbTransfer?: {
         connection: SourceServerConnection;
         request: TmdbTransferRequest;

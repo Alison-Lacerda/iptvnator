@@ -190,8 +190,8 @@ export class SettingsFormFacade {
 
     /**
      * What the running app actually uses for a restart control when that
-     * differs from the stored value (a frame-copy opt-in the engine could
-     * not honour). Re-evaluates the pending notice.
+     * differs from the stored value (an Embedded MPV engine choice the launch
+     * could not honour). Re-evaluates the pending notice.
      */
     setRunningValue(control: string, value: unknown): void {
         this.launchValues.set(control, value);
@@ -459,8 +459,8 @@ export class SettingsFormFacade {
      * re-trigger that effect for ever.
      */
     private refreshRestartPending(): void {
-        const running = this.launchValues.get();
         const saved = (this.savedSnapshot ?? {}) as Record<string, unknown>;
+        const running = this.launchValues.current(saved);
         const pending = Object.keys(SETTINGS_RESTART_CONTROLS).filter(
             (control) =>
                 control in running &&

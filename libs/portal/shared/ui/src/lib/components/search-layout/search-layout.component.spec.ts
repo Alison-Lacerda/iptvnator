@@ -89,6 +89,38 @@ describe('SearchLayoutComponent', () => {
         }
     );
 
+    it('changes the search drawing after a miss and clears it for results', () => {
+        holdFillChecks();
+        const image = () =>
+            fixture.nativeElement
+                .querySelector('.standby__mascot-image')
+                ?.getAttribute('src');
+        fixture.detectChanges();
+        expect(image()).toBe('assets/images/mascot/search.webp');
+        fixture.componentRef.setInput('searchTerm', 'example');
+        fixture.detectChanges();
+        expect(image()).toBe('assets/images/mascot/no-results.webp');
+        fixture.componentRef.setInput('resultsCount', 1);
+        fixture.detectChanges();
+        expect(image()).toBeUndefined();
+    });
+
+    it('words a single result in the singular', () => {
+        fixture.componentRef.setInput('searchTerm', 'matrix');
+        fixture.componentRef.setInput('resultsCount', 1);
+        fixture.detectChanges();
+        const count = () =>
+            fixture.nativeElement
+                .querySelector('.results-count')
+                .textContent.trim();
+
+        expect(count()).toBe('PORTALS.SEARCH_VIEW.RESULTS_FOUND_ONE');
+
+        fixture.componentRef.setInput('resultsCount', 2);
+        fixture.detectChanges();
+        expect(count()).toBe('PORTALS.SEARCH_VIEW.RESULTS_FOUND');
+    });
+
     it('distinguishes a failed search from no matches and offers retry', () => {
         fixture.componentRef.setInput('searchTerm', 'matrix');
         fixture.componentRef.setInput('hasError', true);

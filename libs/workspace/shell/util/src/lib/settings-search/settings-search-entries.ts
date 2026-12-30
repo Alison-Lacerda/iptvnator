@@ -1,6 +1,8 @@
+import { DESKTOP_WINDOW_SEARCH_ENTRIES } from './settings-search-entries-desktop';
 import { ABOUT_SETTINGS_SEARCH_ENTRIES } from './settings-search-entries-about';
 import { EPG_SETTINGS_SEARCH_ENTRIES } from './settings-search-entries-epg';
 import { PROFILES_SETTINGS_SEARCH_ENTRIES } from './settings-search-entries-profiles';
+import { LABS_SETTINGS_SEARCH_ENTRIES } from './settings-search-entries-labs';
 import { PLAYBACK_SETTINGS_SEARCH_ENTRIES } from './settings-search-entries-playback';
 import { STORAGE_SETTINGS_SEARCH_ENTRIES } from './settings-search-entries-storage';
 import { SettingsSearchEntry } from './settings-search.types';
@@ -50,13 +52,25 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
         descriptionKey: 'SETTINGS.STARTUP_BEHAVIOR_DESCRIPTION',
         keywords: ['startup', 'launch', 'restore', 'last view'],
     },
+    ...DESKTOP_WINDOW_SEARCH_ENTRIES,
     {
-        id: 'startup-window-mode',
+        id: 'hide-window-controls',
         section: 'general',
-        labelKey: 'SETTINGS.STARTUP_WINDOW_MODE',
-        descriptionKey: 'SETTINGS.STARTUP_WINDOW_MODE_DESCRIPTION',
-        keywords: ['startup', 'window', 'fullscreen', 'maximized'],
-        requires: ['startup-window-mode'],
+        labelKey: 'SETTINGS.HIDE_WINDOW_CONTROLS',
+        descriptionKey: 'SETTINGS.HIDE_WINDOW_CONTROLS_DESCRIPTION',
+        keywords: [
+            'titlebar',
+            'title bar',
+            'window controls',
+            'window buttons',
+            'minimize',
+            'maximize',
+            'close',
+            'menu',
+            'tiling',
+            'hyprland',
+        ],
+        requires: ['custom-window-controls'],
     },
     {
         id: 'strip-country-prefix',
@@ -131,6 +145,14 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
         keywords: ['poster', 'cover', 'title', 'caption'],
     },
     {
+        id: 'group-versions',
+        section: 'appearance',
+        labelKey: 'SETTINGS.GROUP_MOVIE_VERSIONS',
+        descriptionKey: 'SETTINGS.GROUP_MOVIE_VERSIONS_DESCRIPTION',
+        keywords: ['duplicates', 'versions', '4k', 'hd', 'quality', 'movies'],
+        requires: ['vod-multi-source'],
+    },
+    {
         id: 'android-external-player',
         section: 'playback',
         labelKey: 'SETTINGS.ANDROID_EXTERNAL_PLAYER',
@@ -138,6 +160,49 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
         requires: ['android-settings'],
     },
     ...PLAYBACK_SETTINGS_SEARCH_ENTRIES,
+    {
+        id: 'proxy-mode',
+        section: 'proxy',
+        labelKey: 'SETTINGS.PROXY_MODE',
+        descriptionKey: 'SETTINGS.PROXY_MODE_DESCRIPTION',
+        keywords: ['proxy', 'vpn', 'socks', 'socks5', 'http proxy', 'network'],
+        requires: ['desktop'],
+    },
+    {
+        id: 'proxy-url',
+        section: 'proxy',
+        labelKey: 'SETTINGS.PROXY_URL',
+        descriptionKey: 'SETTINGS.PROXY_URL_HINT',
+        keywords: ['proxy', 'socks5', 'host', 'port'],
+        requires: ['desktop'],
+        fallbackId: 'proxy-mode',
+    },
+    {
+        id: 'proxy-username',
+        section: 'proxy',
+        labelKey: 'SETTINGS.PROXY_USERNAME',
+        keywords: ['proxy', 'login', 'credentials'],
+        requires: ['desktop'],
+        fallbackId: 'proxy-mode',
+    },
+    {
+        id: 'proxy-password',
+        section: 'proxy',
+        labelKey: 'SETTINGS.PROXY_PASSWORD',
+        descriptionKey: 'SETTINGS.PROXY_PASSWORD_HINT',
+        keywords: ['proxy', 'login', 'credentials'],
+        requires: ['desktop'],
+        fallbackId: 'proxy-mode',
+    },
+    {
+        id: 'proxy-bypass',
+        section: 'proxy',
+        labelKey: 'SETTINGS.PROXY_BYPASS',
+        descriptionKey: 'SETTINGS.PROXY_BYPASS_HINT',
+        keywords: ['proxy', 'no_proxy', 'exceptions', 'direct'],
+        requires: ['desktop'],
+        fallbackId: 'proxy-mode',
+    },
     ...EPG_SETTINGS_SEARCH_ENTRIES,
     {
         id: 'show-dashboard',
@@ -298,6 +363,7 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
         keywords: ['backup', 'restore', 'import', 'export', 'migrate'],
     },
     ...PROFILES_SETTINGS_SEARCH_ENTRIES,
+    ...LABS_SETTINGS_SEARCH_ENTRIES,
     {
         id: 'source-server',
         section: 'server',

@@ -5,6 +5,7 @@ import {
     computed,
     effect,
     inject,
+    Injector,
     Input,
     input,
     OnDestroy,
@@ -28,7 +29,9 @@ import { PlaylistContextFacade } from '@iptvnator/playlist/shared/util';
 import { queryParamSignal } from '@iptvnator/portal/shared/util';
 import {
     ChannelActions,
+    ChannelVisibilityService,
     FavoritesActions,
+    injectChannelVisibility,
     PlaylistActions,
     resolveChannelEpgLookupKey,
     selectActive,
@@ -53,16 +56,27 @@ import {
     SettingsStore,
 } from '@iptvnator/services';
 import {
+    categorySelectionClientFor,
+    categorySelectionUsesServer,
+} from '@iptvnator/services/category-selection';
+import {
     ALL_CATEGORIES_WITHHELD,
     foldSearchText,
     Channel,
     EpgProgram,
     epgProviderClockMs,
     isM3uRecentlyViewedItem,
+    m3uChannelIdentity,
     normalizeStalkerDate,
     PlaylistMeta,
     PlaylistRecentlyViewedItem,
+    withoutHiddenChannels,
 } from '@iptvnator/shared/interfaces';
+import {
+    compileCategorySelection,
+    type CategorySelectionSnapshot,
+} from '@iptvnator/shared/interfaces/category-selection';
+import { observePersonalScope } from '@iptvnator/services/profiles/active-scope';
 import { normalizeEpgUrls } from '@iptvnator/shared/m3u-utils';
 import { AllChannelsViewComponent } from './all-channels-view/all-channels-view.component';
 import { isM3uChannelListFastPathEnabled } from './epg-enrichment.util';
@@ -252,6 +266,11 @@ export class ChannelListContainerComponent implements OnInit, OnDestroy {
      */
     readonly compact = input(false);
     /**
+     * Whether the list's title is the page's h1. False while the content
+     * beside the list names the page itself (an M3U movie's detail).
+     */
+    readonly pageHeading = input(true);
+    /**
      * A second list instance beside the sidebar (the fullscreen channel
      * panel) must not stop playback when it unmounts; only the page's own
      * list owns the active channel.
@@ -362,6 +381,56 @@ export class ChannelListContainerComponent implements OnInit, OnDestroy {
         this.fetchEpgForChannels(safeValue);
     }
 
+    private readonly injector = inject(Injector);
+    private readonly syncedGroups = signal<
+        | {
+              sourceId: string;
+              scope: string;
+              selection?: CategorySelectionSnapshot;
+              unavailable?: boolean;
+          }
+        | undefined
+    >(undefined);
+    private readonly syncedGroupsEffect = effect((onCleanup) => {
+        const sourceId = this.lockPlaylistId();
+        const client = categorySelectionClientFor(this.injector);
+        if (!sourceId || !client) {
+            this.syncedGroups.set(undefined);
+            return;
+        }
+        const scope = client.observe();
+        if (!client.mayRequireSelection(sourceId)) {
+            this.syncedGroups.set(undefined);
+            return;
+        }
+        const target = { sourceId, provider: 'm3u', section: 'live' } as const;
+        const cached = client.peek(target);
+        this.syncedGroups.set({
+            sourceId,
+            scope,
+            selection: cached,
+            unavailable: !cached,
+        });
+        let current = true;
+        onCleanup(() => {
+            current = false;
+        });
+        void client.read(target).then(
+            (selection) => {
+                if (current)
+                    this.syncedGroups.set({ sourceId, scope, selection });
+            },
+            () => {
+                if (current)
+                    this.syncedGroups.set({
+                        sourceId,
+                        scope,
+                        unavailable: true,
+                    });
+            }
+        );
+    });
+
     readonly hiddenGroupTitles = computed(() => {
         const playlist = this.activePlaylist();
 
@@ -369,11 +438,25 @@ export class ChannelListContainerComponent implements OnInit, OnDestroy {
             return [];
         }
 
+        const synced = this.syncedGroups();
+        if (synced?.sourceId === playlist._id) {
+            if (synced.unavailable || synced.scope !== observePersonalScope())
+                return this.managementGroups().map((group) => group.key);
+            if (
+                synced.selection &&
+                categorySelectionUsesServer(synced.selection)
+            ) {
+                const enabled = compileCategorySelection(synced.selection);
+                return this.managementGroups()
+                    .filter((group) => !enabled(group.key))
+                    .map((group) => group.key);
+            }
+        }
         return playlist.hiddenGroupTitles ?? [];
     });
 
     /** The M3U playlist the parental lock keys its group locks by. */
-    private readonly lockPlaylistId = computed(() => {
+    protected readonly lockPlaylistId = computed(() => {
         const playlist = this.activePlaylist();
         if (!playlist || playlist.serverUrl || playlist.macAddress) {
             return null;
@@ -457,9 +540,24 @@ export class ChannelListContainerComponent implements OnInit, OnDestroy {
         return this.visibleChannelList();
     });
 
+    private readonly channelVisibilityService = inject(
+        ChannelVisibilityService
+    );
+    private readonly channelVisibility = injectChannelVisibility(() =>
+        this.lockPlaylistId()
+    );
+    /** Without the channels the user hid; Favorites and Recent keep them. */
+    private readonly listedChannels = computed(() =>
+        withoutHiddenChannels(
+            this.displayedChannels(),
+            this.channelVisibility(),
+            m3uChannelIdentity
+        )
+    );
+
     /** Channels shown in All Channels: excludes both parental-locked and hidden groups. */
     readonly allViewChannels = computed(() => {
-        const channels = this.visibleChannelList();
+        const channels = this.listedChannels();
         const hidden = this.hiddenGroupTitles();
         if (hidden.length === 0) {
             return channels;
@@ -472,7 +570,7 @@ export class ChannelListContainerComponent implements OnInit, OnDestroy {
 
     /** Object with channels sorted by groups */
     readonly groupedChannels = computed(() =>
-        groupChannelsByTitle(this.displayedChannels())
+        groupChannelsByTitle(this.listedChannels())
     );
 
     readonly recentChannelItems = computed<RecentViewItem[]>(() => {
@@ -561,10 +659,16 @@ export class ChannelListContainerComponent implements OnInit, OnDestroy {
     );
 
     ngOnInit(): void {
+        // `epgAvailable$` repeats `true` after every schedule read, so it is
+        // no sign of new data; the kill switch restores listening to it.
         const epgInvalidations$ = [
-            this.epgService.epgAvailable$.pipe(
-                filter((available) => available)
-            ),
+            ...(isM3uChannelListFastPathEnabled()
+                ? []
+                : [
+                      this.epgService.epgAvailable$.pipe(
+                          filter((available) => available)
+                      ),
+                  ]),
             ...(this.epgService.epgDataRefreshed$
                 ? [this.epgService.epgDataRefreshed$]
                 : []),
@@ -935,6 +1039,15 @@ export class ChannelListContainerComponent implements OnInit, OnDestroy {
     onFavoritesReordered(channelIds: string[]): void {
         if (!this.canFavorite()) return;
         this.store.dispatch(FavoritesActions.setFavorites({ channelIds }));
+    }
+
+    hideChannel(channel: Channel): void {
+        const playlistId = this.lockPlaylistId();
+        if (!playlistId) return;
+        void this.channelVisibilityService.hideChannel(
+            playlistId,
+            m3uChannelIdentity(channel)
+        );
     }
 
     async removeRecentChannel(channelUrl: string): Promise<void> {

@@ -37,6 +37,10 @@
 
     var touchLayout = window.__tvShellTouchLayout === true ||
         (document.currentScript && document.currentScript.getAttribute('data-layout') === 'touch');
+    // The desktop app's opt-in couch mode loads this layer too: the same D-pad
+    // navigation, but a mouse and a keyboard stay in use and no shell listens.
+    var desktopLayout = !!document.currentScript &&
+        document.currentScript.getAttribute('data-layout') === 'desktop';
     var bridge = window.TvShell || null;
     var isAndroid = !!bridge && typeof bridge.postMessage === 'function';
     var api = { handheld: isAndroid && !!touchLayout };
@@ -94,10 +98,12 @@
             '.' + FOCUS_CLASS + ':fullscreen,:fullscreen video.' + FOCUS_CLASS + ',' +
             '.' + FOCUS_CLASS + ':-webkit-full-screen,:-webkit-full-screen video.' + FOCUS_CLASS +
             '{outline:none!important;box-shadow:none!important}' +
-            'body.tv-shell ::-webkit-scrollbar{width:0;height:0}' +
-            (fullMotion() ? '' : LITE_MOTION_CSS);
+            (desktopLayout ? '' : TV_ONLY_CSS + LITE_MOTION_CSS);
         (document.head || document.documentElement).appendChild(style);
     }
+
+    /** A television has no scrollbar to drag. */
+    var TV_ONLY_CSS = 'body.tv-shell ::-webkit-scrollbar{width:0;height:0}';
 
     /** Motion a Stick pays for on every frame and a remote never needs (see the performance audit). */
     var LITE_MOTION_CSS =
@@ -118,16 +124,6 @@
         'html.tv-shell lib-dashboard-hero .hero__dot-fill::before{animation-timing-function:steps(1,end)!important}' +
         'html.tv-shell lib-dashboard-hero .hero__content{animation:none!important}' +
         'html.tv-shell lib-dashboard-hero .hero__backdrop,html.tv-shell lib-dashboard-hero .hero__backdrop-image{transition:none!important}';
-
-    /** Kill switch for the motion rules: localStorage['tvshell.fullMotion'] = '1', then reload.
-     *  Added in October 2026; remove it two releases later if nobody needs it. */
-    function fullMotion() {
-        try {
-            return window.localStorage.getItem('tvshell.fullMotion') === '1';
-        } catch (e) {
-            return false;
-        }
-    }
 
     // ------------------------------------------------------------- geometry
     function rectOf(el) {
@@ -327,11 +323,24 @@
         return majorAxisDistance(dir, src, r1) < majorAxisDistanceToFarEdge(dir, src, r2);
     }
 
+    /** src covers r across its whole width (a full-width field above a row of half-width ones). */
+    function spans(src, r) {
+        return r.left >= src.left - 1 && r.right <= src.right + 1;
+    }
+
     function isBetterCandidate(dir, src, r1, r2) {
         if (!isCandidate(src, r1, dir)) return false;
         if (!isCandidate(src, r2, dir)) return true;
         if (beamBeats(dir, src, r1, r2)) return true;
         if (beamBeats(dir, src, r2, r1)) return false;
+        // Up/Down from a wide control into a row it spans (Username | Password under the
+        // full-width Server URL): the row is entered at its first item, in reading order,
+        // not at the one whose centre happens to sit nearer the middle.
+        if ((dir === 'up' || dir === 'down') && spans(src, r1) && spans(src, r2) &&
+            Math.abs(majorAxisDistance(dir, src, r1) - majorAxisDistance(dir, src, r2)) < 1 &&
+            Math.abs(r1.left - r2.left) >= 1) {
+            return r1.left < r2.left;
+        }
         return weightedDistance(majorAxisDistance(dir, src, r1), minorAxisDistance(dir, src, r1)) <
             weightedDistance(majorAxisDistance(dir, src, r2), minorAxisDistance(dir, src, r2));
     }
@@ -785,6 +794,22 @@
         // Down from the page's last control goes to Save, not across into the settings nav.
         var barPage = heldBar && heldBar.closest('main');
         if (barPage && next && exclude && barPage.contains(exclude) && !barPage.contains(next.el)) next = null;
+        // A dialog's footer sits right under its scrolling body, so a control scrolled out of the
+        // body's bottom edge ties with the footer buttons, and the one nearer the middle won.
+        // Down finishes the body first (focusing its next control scrolls it in); the footer
+        // comes once nothing is left below.
+        if (next && exclude && dir === 'down') {
+            var body = exclude.closest && exclude.closest('.mat-mdc-dialog-content');
+            if (body && !body.contains(next.el)) {
+                reach.bottom = window.innerHeight;
+                try {
+                    var inBody = findNext(dir, src, body, exclude);
+                } finally {
+                    reach.bottom = 0;
+                }
+                if (inBody) next = inBody;
+            }
+        }
         // A sideways step into another list (rail to categories, categories to channels) lands on
         // that list's selected entry, else its first, instead of whichever entry is level with the
         // source: the Live TV rail icon sits beside the 4th category.
@@ -959,6 +984,9 @@
 
     function passThroughArrow(el, dir) {
         if (!el || el === document.body) return false;
+        // The desktop couch mode marks the picture it selected: its arrows seek and
+        // change the volume, whatever element draws it.
+        if (desktopLayout && el.closest('[data-tv-passthrough]')) return true;
         var horizontal = dir === 'left' || dir === 'right';
         var tag = el.tagName;
         // On the video: Left/Right stay with the app (seek); Up/Down navigate
@@ -1085,7 +1113,9 @@
             }
             heldArrow = event.key;
             lastArrowAt = now;
-            if ((dir === 'up' || dir === 'down') && document.fullscreenElement) {
+            // The desktop couch mode leaves Up/Down to the player's volume (see passThroughArrow):
+            // only the TV shell zaps channels with them.
+            if (!desktopLayout && (dir === 'up' || dir === 'down') && document.fullscreenElement) {
                 var full = active && (active.tagName === 'VIDEO' || active === document.body || active === document.fullscreenElement);
                 var pic = full && (active.tagName === 'VIDEO' ? active : activeVideo());
                 if (pic && zapChannel(dir)) {
@@ -1100,6 +1130,13 @@
             }
             event.preventDefault();
             event.stopImmediatePropagation();
+            // The highlighted source keeps focus in the search input. At the end
+            // of the text, Right substitutes for a missing remote Menu button.
+            if (!desktopLayout && dir === 'right' && active &&
+                active.matches('app-playlist-switcher-panel input[role="combobox"][aria-activedescendant]')) {
+                api.menu();
+                return;
+            }
             if (active && (active.tagName === 'VIDEO' || active.tagName === 'AUDIO')) {
                 revealPlayerControls(active);
                 var player = active.closest('[class*="player-shell"]');
@@ -2023,8 +2060,11 @@
     // ------------------------------------------------------------- init
     function init() {
         if (isAndroid) document.documentElement.classList.add('android-tv-shell');
-        installNetworkTracking();
-        installClipboardHook();
+        // Both only serve the shell's external player.
+        if (!desktopLayout) {
+            installNetworkTracking();
+            installClipboardHook();
+        }
         installHistoryTracking();
         if (!touchLayout) installRouteTracking();
         if (!touchLayout) installTvNavigation();

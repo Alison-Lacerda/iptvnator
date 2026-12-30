@@ -91,10 +91,10 @@ accepts runtime/cache interfaces and a sanitized failure callback. A bounded
 
 The Angular service layer remains in `libs/shared/tmdb-runtime/src/lib/`:
 `TmdbApiService`, `TmdbIdResolverService` and `TmdbEnrichmentService` wrap the
-shared classes with dependency injection; old helper paths explicitly re-export
-the shared public API. Desktop SQLite/PWA cache, runtime settings, provider
-merges and trending/discovery services remain Angular-owned. Person and season
-services are injectable facades for the shared clients.
+shared classes with dependency injection. Import matcher helpers and their
+types from `@iptvnator/shared/tmdb/matcher`. Angular owns the desktop SQLite
+and PWA caches, runtime settings, provider merges and trending/discovery
+services. Person and season services are injectable facades for the shared clients.
 The existing portal API and persisted cache keys are unchanged. TV integration
 and its narrower feature scope are specified in [TV architecture](tv-application.md).
 
@@ -170,8 +170,9 @@ Cache trimming imports the shared aggregate-role selector from
 The synchronous selector stays unchanged. Credit presentation functions use
 the public `@iptvnator/shared/tmdb/credits` entry, outside the shared/services
 eager barrels; cache users do not pull cast formatting into the initial graph.
-The public pure matching entry is `@iptvnator/shared/tmdb/matcher`; eager shared
-and services barrels retain only the lightweight title helpers and matcher types.
+The matcher stays out of the eager shared and services barrels. Consumers
+that only need title normalization can use the lightweight helpers in
+`@iptvnator/shared/interfaces`.
 The season facade is resolved through the existing injector only on the first
 season lookup, preserving its singleton/cache behavior while keeping season
 response handling off the startup path.
@@ -416,20 +417,73 @@ changes (reactive `routeParams` signal) because the router reuses the
 component for detail→detail navigation.
 
 `CrossPortalSimilarService` (`libs/services`) extends the rail across
-portals: recommendations are matched against ALL imported Xtream
-playlists with one batched match (`DB_MATCH_TITLES`, sent in small
+sources: recommendations are matched against ALL imported Xtream
+playlists and, with the Stalker background sync on, the finished local
+Stalker copies, in one batched match (`DB_MATCH_TITLES`, sent in small
 requests, see "Sending a batched match"; Electron only,
 same two-tier + year rule). Stalker and Xtream detail views append these
-matches after matches from the current catalog and remove duplicates.
-The cross-portal cards carry the source playlist name.
+matches after matches from the current catalog and remove duplicates
+(`createSimilarInSources`). The match runs once per recommendations array and
+excluded source, compared by reference: an item write that keeps the array
+(each enriched season) neither matches again nor empties the rail, so a writer
+must not copy the array. Once a rail holds a title of another source,
+every card names where it opens: the source, or "This source".
 
-The Stalker catalog is paginated by the portal. While TMDB is enabled,
-Stalker details search the first page for up to four recommended titles
+#### Which source a title opens in
+
+A title often exists in several sources, and one of them may be dead.
+`SourceChoiceService.rankOf()` (`@iptvnator/portal/shared/data-access`)
+ranks the copies for `pickTitleMatch`: the current source, then sources that
+respond or were never checked (responding first), then those that do not
+respond. The rank's group outweighs the match evidence (the year tier), its
+order inside the group does not. Rails leave a title out when every
+copy is in a source that does not respond, and an expired or disabled
+account is never chosen. That includes the titles a rail lists from the
+source being browsed (`opensIn`). The Actor and Discover pages keep a title whose
+only copy does not respond (`allowUnreachable`), because they list what the
+library holds.
+
+- The status is the one the Sources page shows (`SourceStatusService`),
+  including the result kept from the last session. A network failure or a
+  timeout counts only when another source answered in the same round of
+  checks or later: without a connection every source fails, and the rails
+  must not empty.
+- `keepChosenSourcesChecked` checks, in the background, only the sources
+  the shown cards would open, and a failed one again after 15 minutes, also
+  while the page stays open. When everything on the page fails, one source
+  that last answered is asked too, which tells a dead connection apart. A
+  source that fails hands its titles to the next copy, which is then
+  checked. The checks are desktop only and start with the first match.
+- Consumers: the four "Similar" rails, the dashboard's recommendation and
+  trending rails, the Actor and Discover pages, the Explore lab. A new consumer of the title
+  match should pass a `rankOf` too.
+- A page can still open in a source that has just died, or from Favorites,
+  history and search, which name one source. When its details fail,
+  `XtreamDetailLoadErrorComponent` asks that source once (`recheck`), names
+  the cause with the Source Signal Screen titles, and lists up to four other
+  sources that hold the title (`createTitleInOtherSources`, shown by
+  `app-title-other-sources`). The title comes from the saved catalog row, not
+  from the store: a page opened from Favorites has no catalog in memory. The
+  list sits below the error's hero, so its late arrival does not move Retry.
+  When the source answers, the page says that the details could not be
+  loaded; the request's own error is for developers and stays in the log.
+- A source with a saved catalog is not blocked as a whole when it is down or
+  expired, so its title pages always reach that screen. The Source
+  Signal Screen replaces a source only when nothing of it is saved, and then
+  there is no title to look for elsewhere.
+- Opening an Xtream source checks its account. When the answer and the status
+  disagree, `keepSourceStatusInStep` asks the source once, so that it moves in
+  the ranking at that moment.
+
+The Stalker catalog is paginated by the portal. With a finished local copy
+(background sync) `StalkerSimilarService` looks every recommendation up in
+it. While TMDB is enabled, titles the copy does not answer for are searched
+in the portal: Stalker details search the first page for up to four recommended titles
 through the existing portal request flow. Film recommendations search
 VOD films. Series recommendations search the regular series catalog and
 VOD series, keeping the destination's catalog type for episode loading.
-Only unambiguous matches by normalized title, media type and compatible
-year appear. Without an explicit release year, a conflicting release tag
+Only matches by normalized title, media type and compatible year appear;
+of several copies of a title the first one opens, as with the local copy. Without an explicit release year, a conflicting release tag
 in a title alias can disqualify the row. The search works in Electron and
 the PWA, runs independently of details and playback, and stops starting
 new requests when the selection changes. Category locks are checked when
@@ -580,6 +634,9 @@ acting credits (`combined_credits.cast`) with directing/creating credits
 (`combined_credits.crew`, jobs `Director`/`Creator`) into one list —
 acting wins the per-title dedup, directing-only titles show the job in
 the character slot — so the page serves actors and directors alike.
+Only the latest request may update the page, even on a return to the same
+person. An invalid person id clears the page and replaces the current history
+entry with the default section of the same portal.
 
 Filmography has two scopes:
 
@@ -708,8 +765,16 @@ mapped/deduped by `mapDiscoverResults` (`tmdb-discover.ts`). Results are
 deliberately session-cached in memory only (FIFO-bounded Map keyed by
 mediaType|facets|language) and never persisted to `tmdb_metadata` —
 popularity rankings are volatile. Any failure returns `null` (not
-cached); the page shows its empty state, which also covers deep links
-with enrichment disabled.
+cached). `createDiscoverRouteState` tells the two `null` cases apart: with
+TMDB off (`tmdbEnabled`) the page shows `app-state-view` with an action that opens
+`/workspace/settings/tmdb` and loads once TMDB is turned on; with TMDB on
+it reports `loadFailed` and the page shows the retryable error state. An empty list means
+TMDB answered with no titles for the selection.
+
+**Surface.** The page sits on the workspace content surface and maps the
+names `app-title-results` expects (`--text-primary`, `--chip-bg`, …) to app
+tokens; it defines no palette of its own. The selected filter chip uses the
+selection tokens.
 
 **Route containers.** `XtreamDiscoverRouteComponent`
 (`libs/portal/xtream/feature/src/lib/discover/`) and
@@ -986,7 +1051,7 @@ since shipped.)
   `MIN_RECOMMENDATION_MATCHES` (5) hides the rail — and resets
   the latch entirely, because an empty match result is indistinguishable
   from a transient worker failure (`matchTitles` maps failures to `[]`),
-  re-running is cheap (mirrors trending's retry-on-empty), and a
+  the next visit has to load again (mirrors trending's retry-on-empty), and a
   previously successful input set must be reloadable after a hidden
   interlude. The rail header names the seed ("Because you watched X")
   when exactly one seed contributed, else falls back to the generic
@@ -994,8 +1059,19 @@ since shipped.)
   a seed that did not resolve may have failed transiently, and latching
   on its behalf would drop its recommendations for the session; a seed
   that has no TMDB match never resolves either, so that user's rail
-  re-runs each visit, which is bounded work (cached enrichment misses
-  plus one batched title match). Latched loads are keyed by the TMDB language
+  re-runs each visit. What such a re-run repeats is the seed lookup (cached
+  enrichment misses), not the catalog match: a batch of 60 to 120 ranked
+  searches is the expensive part (see "Sending a batched match").
+  `RecommendationMatchCache` (`dashboard-recommendation-match-cache.ts`)
+  keeps the last answer, one entry, for ten minutes, keyed by the
+  imported-playlist id set, `ParentalLockService.version()` and the exact
+  title list. The key is read again after the request and a changed one
+  keeps nothing; an empty answer is never kept, since it may be a failure.
+  The parental lock and the choice between sources apply on read, to a kept
+  answer as to a new one. A refreshed source keeps its id, so a card for a
+  title it just gained can come up to ten minutes later.
+  `localStorage['dashboard:recommendation-match-cache'] = 'off'` matches on
+  every load again (remove by 0.29.0). Latched loads are keyed by the TMDB language
   (payloads are localized; the facade exposes `language()` for this), the
   seed set, the watched/favorited exclusion set AND the imported-playlist
   id set — watching something new re-seeds on the next dashboard visit,
@@ -1091,7 +1167,7 @@ since shipped.)
 
 ### Identity on Xtream content rows
 
-An Xtream activity row (recently viewed, favorites) is built from its
+An Xtream dashboard row (recently viewed, favorites, recently added) uses its
 `content` row, and the catalog endpoints that create those rows carry only a
 title and a poster. So a dashboard lookup used to be rebuilt from the display
 title alone, while the detail view had searched with the original title, the

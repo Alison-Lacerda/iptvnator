@@ -1,13 +1,35 @@
+import { CloudflarePairingDialog } from './cloudflare-pairing-dialog';
+import { BrowsingSettings } from './browsing-settings';
 import { TvDialog, TvSelect } from '@iptvnator/tv/ui';
+import { phonePairingAvailable } from '@iptvnator/tv/util';
 import { useLayoutEffect, useState } from 'preact/hooks';
 import type { TvModel } from './use-tv';
+import { DevicePairingDialog } from './device-pairing-dialog';
+import { ServerHistorySettings } from './server-history-settings';
+import { ServerActivitySettings } from './server-activity-settings';
+
+declare const __TV_SERVER_CLIENT_ENABLED__: boolean;
 
 export function LibrarySettings({ tv }: { tv: TvModel }) {
+    if (tv.namedProfile)
+        return (
+            <section class="source-form" aria-label="Server library">
+                <h2>Server library</h2>
+                <p class="muted">
+                    Return to the Default profile before changing the server
+                    library connection or copying sources.
+                </p>
+                <LibrarySharingSettings tv={tv} />
+            </section>
+        );
+    return <DefaultLibrarySettings tv={tv} />;
+}
+function DefaultLibrarySettings({ tv }: { tv: TvModel }) {
     const saved = tv.data.library;
     const [url, setUrl] = useState(saved?.url ?? '');
     const [token, setToken] = useState(saved?.token ?? '');
+    const [pairing, setPairing] = useState<string>();
     const [sourceId, setSourceId] = useState('');
-    const local = tv.data.sources.filter((s) => !s.libraryId);
     useLayoutEffect(() => {
         setUrl(saved?.url ?? '');
         setToken(saved?.token ?? '');
@@ -56,7 +78,19 @@ export function LibrarySettings({ tv }: { tv: TvModel }) {
                 >
                     Connect library
                 </button>
+                <CloudflarePairingControl tv={tv} url={url} />
+                <PairWithPhone
+                    disabled={!url.trim() || tv.library.busy || !!tv.playing}
+                    pair={() => setPairing(url)}
+                />
             </form>
+            {pairing && (
+                <DevicePairingDialog
+                    url={pairing}
+                    close={() => setPairing(undefined)}
+                    connect={tv.library.connectPaired}
+                />
+            )}
             {tv.library.status ? (
                 <p role="status">{tv.library.status}</p>
             ) : null}
@@ -65,9 +99,11 @@ export function LibrarySettings({ tv }: { tv: TvModel }) {
                 <>
                     <p class="muted">
                         Last synchronized:{' '}
-                        {new Date(saved.lastSync).toLocaleString()}. Sources
-                        refresh on launch, on return and every minute while not
-                        playing.
+                        {saved.lastSync
+                            ? new Date(saved.lastSync).toLocaleString()
+                            : 'Not yet synchronized'}
+                        . Sources refresh on launch, on return and every minute
+                        while not playing.
                     </p>
                     <div class="filters">
                         <button
@@ -90,48 +126,102 @@ export function LibrarySettings({ tv }: { tv: TvModel }) {
                         removes its linked TV entry after refresh; viewing data
                         is retained.
                     </p>
-                    {local.length ? (
-                        <form
-                            onSubmit={(event) => {
-                                event.preventDefault();
-                                void tv.library.upload(sourceId);
-                            }}
-                        >
-                            <label>
-                                Local source to copy to server
-                                <TvSelect
-                                    label="Local source to copy to server"
-                                    focusKey="library:source"
-                                    value={sourceId}
-                                    options={[
-                                        { value: '', label: 'Choose a source' },
-                                        ...local.map((s) => ({
-                                            value: s.id,
-                                            label: s.name,
-                                        })),
-                                    ]}
-                                    onChange={setSourceId}
-                                />
-                            </label>
-                            <p class="muted">
-                                Copies connection details to this server.
-                                Existing server sources are kept; favorites and
-                                history are not uploaded.
-                            </p>
-                            <button
-                                data-focus="library:upload"
-                                disabled={
-                                    !sourceId || tv.library.busy || !!tv.playing
-                                }
-                            >
-                                Copy source to server
-                            </button>
-                        </form>
-                    ) : null}
-                    <SharedFavorites tv={tv} />
+                    <LocalSourceCopy
+                        tv={tv}
+                        sourceId={sourceId}
+                        setSourceId={setSourceId}
+                    />
+                    <LibrarySharingSettings tv={tv} />
+                    <BrowsingSettings tv={tv} />
                 </>
             ) : null}
         </section>
+    );
+}
+
+function CloudflarePairingControl({ tv, url }: { tv: TvModel; url: string }) {
+    const [cloudflare, setCloudflare] = useState<string>();
+    if (
+        typeof __TV_SERVER_CLIENT_ENABLED__ === 'undefined' ||
+        !__TV_SERVER_CLIENT_ENABLED__
+    )
+        return null;
+    return (
+        <>
+            <button
+                type="button"
+                class="primary"
+                data-focus="library:cloudflare"
+                disabled={!url.trim() || tv.library.busy || !!tv.playing}
+                onClick={() => setCloudflare(url)}
+            >
+                Cloudflare sign-in (QR code)
+            </button>
+            {cloudflare && (
+                <CloudflarePairingDialog
+                    url={cloudflare}
+                    close={() => setCloudflare(undefined)}
+                    connect={tv.library.connectAccess}
+                />
+            )}
+        </>
+    );
+}
+
+function LocalSourceCopy({
+    tv,
+    sourceId,
+    setSourceId,
+}: {
+    tv: TvModel;
+    sourceId: string;
+    setSourceId: (id: string) => void;
+}) {
+    const local = tv.data.sources.filter((s) => !s.libraryId);
+    return local.length ? (
+        <form
+            onSubmit={(event) => {
+                event.preventDefault();
+                void tv.library.upload(sourceId);
+            }}
+        >
+            <label>
+                Local source to copy to server
+                <TvSelect
+                    label="Local source to copy to server"
+                    focusKey="library:source"
+                    value={sourceId}
+                    options={[
+                        { value: '', label: 'Choose a source' },
+                        ...local.map((s) => ({
+                            value: s.id,
+                            label: s.name,
+                        })),
+                    ]}
+                    onChange={setSourceId}
+                />
+            </label>
+            <p class="muted">
+                Copies connection details to this server. Existing server
+                sources are kept; favorites and history are not uploaded.
+            </p>
+            <button
+                data-focus="library:upload"
+                disabled={!sourceId || tv.library.busy || !!tv.playing}
+            >
+                Copy source to server
+            </button>
+        </form>
+    ) : null;
+}
+
+function LibrarySharingSettings({ tv }: { tv: TvModel }) {
+    return (
+        <>
+            <SharedFavorites tv={tv} />
+            <ServerActivitySettings tv={tv} />
+            <ServerHistorySettings tv={tv} />
+        </>
     );
 }
 
@@ -142,8 +232,10 @@ function SharedFavorites({ tv }: { tv: TvModel }) {
         <section aria-label="Shared favorites">
             <h2>Shared favorites</h2>
             <p class="muted">
-                Synchronize favorites with the server library, or keep them on
-                this TV only. Switching never deletes favorites on this TV.
+                {tv.namedProfile
+                    ? "Synchronize this profile's favorites with the server library, or keep them on this TV only."
+                    : 'Synchronize favorites with the server library, or keep them on this TV only.'}{' '}
+                Switching never deletes favorites on this TV.
             </p>
             <TvSelect
                 label="Favorites"
@@ -248,5 +340,25 @@ function SharedFavorites({ tv }: { tv: TvModel }) {
                 </TvDialog>
             ) : null}
         </section>
+    );
+}
+
+function PairWithPhone({
+    disabled,
+    pair,
+}: {
+    disabled: boolean;
+    pair: () => void;
+}) {
+    if (!phonePairingAvailable(location.protocol)) return null;
+    return (
+        <button
+            type="button"
+            data-focus="library:pair"
+            disabled={disabled}
+            onClick={pair}
+        >
+            Pair with phone
+        </button>
     );
 }

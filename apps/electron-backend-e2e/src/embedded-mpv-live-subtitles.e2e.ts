@@ -13,6 +13,7 @@ import {
     openSettingsSection,
     openWorkspaceSection,
     saveSettings,
+    setSwitch,
     test,
     workspaceRoot,
 } from './electron-test-fixtures';
@@ -117,15 +118,19 @@ for (const engine of ['native', 'frame-copy'] as const) {
                 window.electron.getEmbeddedMpvSupport()
             );
             test.skip(
-                !support.supported ||
-                    support.engine !== engine ||
-                    !support.capabilities?.subtitles,
-                `Embedded MPV ${engine} subtitles unavailable on this runtime`
+                !support.supported || support.engine !== engine,
+                `Embedded MPV ${engine} unavailable on this runtime`
             );
+            expect(support.capabilities?.subtitles).toBe(true);
             await openSettings(page);
             await openSettingsSection(page, 'playback');
             await page.getByTestId('select-video-player').click();
             await page.getByTestId('embedded-mpv').click();
+            // Exercise the remembered live choice with global captions enabled.
+            await setSwitch(
+                page.getByTestId('show-captions-toggle').getByRole('switch'),
+                true
+            );
             await saveSettings(page);
             await goToDashboard(page);
             await installEmbeddedMpvSessionCapture(app);

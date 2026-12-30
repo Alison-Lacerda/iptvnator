@@ -2,10 +2,8 @@ import { computed, inject, Injectable } from '@angular/core';
 import { Router } from '@angular/router';
 import { TranslateService } from '@ngx-translate/core';
 import { stalkerCategoryLabelText } from '@iptvnator/portal/stalker/data-access';
-import {
-    RuntimeCapabilitiesService,
-    injectTranslationTick,
-} from '@iptvnator/services';
+import { RuntimeCapabilitiesService } from '@iptvnator/services';
+import { injectTranslationTick } from '@iptvnator/services/translation-tick';
 import { GLOBAL_SEARCH_MIN_LENGTH } from '@iptvnator/shared/interfaces';
 import { WorkspaceSearchCapability } from '@iptvnator/workspace/shell/util';
 import { SettingsSearchService } from '@iptvnator/workspace/shell/util/settings-search';
@@ -63,11 +61,17 @@ export class WorkspaceShellSearchService {
     }
 
     /** No selected category means the grid lists every item. */
-    private xtreamScopeCategory() {
+    private xtreamScopeCategory(section: string | null) {
         const store = this.xtreamStore();
         return store?.selectedCategoryId()
             ? store.getSelectedCategory()
-            : { name: this.translateText('PORTALS.ALL_ITEMS') };
+            : {
+                  name: this.translateText(
+                      section === 'live'
+                          ? 'CHANNELS.ALL_CHANNELS'
+                          : 'PORTALS.ALL_CATEGORIES'
+                  ),
+              };
     }
 
     readonly searchQuery = this.searchSync.searchQuery;
@@ -173,7 +177,7 @@ export class WorkspaceShellSearchService {
                 context,
                 section,
                 translate: (key, params) => this.translateText(key, params),
-                xtreamCategory: this.xtreamScopeCategory(),
+                xtreamCategory: this.xtreamScopeCategory(section),
                 // This computed reads the language tick, so the every-item
                 // genre is translated in the current language.
                 stalkerCategoryName: this.stalkerCategoryName(),

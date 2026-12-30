@@ -2,7 +2,7 @@ import { computed, inject, Injectable } from '@angular/core';
 import { MatDialog } from '@angular/material/dialog';
 import { Router } from '@angular/router';
 import { TranslateService } from '@ngx-translate/core';
-import { injectTranslationTick } from '@iptvnator/services';
+import { injectTranslationTick } from '@iptvnator/services/translation-tick';
 import {
     openPlaylistInfoDialog,
     PlaylistRefreshActionService,
@@ -73,6 +73,41 @@ export class WorkspaceShellHeaderService {
      * The header toggle needs a rail that exists in both states; collection
      * pages keep their own toggle beside the live/movies/series switch.
      */
+    /**
+     * A failing Xtream source fills the content area with the signal
+     * screen; the category column has nothing to offer, so it goes away
+     * (icon rail and header stay).
+     */
+    readonly isSourceSignalBlocked = computed(
+        () =>
+            this.routeState.currentContext()?.provider === 'xtreams' &&
+            this.routeState.contextPanel() === 'category' &&
+            (this.portalStores.xtream()?.isSourceSignalBlocked() ?? false)
+    );
+    /**
+     * A refresh replaces the saved catalog: preparation deletes it, and
+     * the re-import keeps every section closed until the parked user data
+     * is replayed. For that whole time the category column is frozen
+     * (dimmed, inert). It keeps its place: hiding it for a preparation that
+     * often lasts under a second shifted the whole content pane twice.
+     */
+    readonly isCategoryColumnFrozen = computed(() => {
+        const context = this.routeState.currentContext();
+        if (
+            context?.provider !== 'xtreams' ||
+            this.routeState.contextPanel() !== 'category'
+        ) {
+            return false;
+        }
+        const store = this.portalStores.xtream();
+        return (
+            this.playlistRefreshAction.refreshPreparation()?.playlistId ===
+                context.playlistId ||
+            (store?.playlistId() === context.playlistId &&
+                store.isAwaitingRestoreImport())
+        );
+    });
+    readonly isCategoryColumnHidden = this.isSourceSignalBlocked;
     private readonly liveSidebarSurface = computed(() =>
         resolveRouteLiveSidebarSurface(
             this.routeState.currentContext()?.provider,
@@ -84,6 +119,7 @@ export class WorkspaceShellHeaderService {
             this.languageTick();
 
             if (this.headerShortcut()?.hidesContextPanel?.()) return null;
+            if (this.isCategoryColumnHidden()) return null;
 
             const surface = this.liveSidebarSurface();
             if (!surface) {
@@ -186,6 +222,20 @@ export class WorkspaceShellHeaderService {
         }
 
         void openPlaylistInfoDialog(this.dialog, playlist);
+    }
+
+    openChannelEditor(): void {
+        const playlist = this.routeState.activePlaylist();
+        if (!playlist) {
+            return;
+        }
+
+        void this.router.navigate([
+            '/workspace',
+            'sources',
+            playlist._id,
+            'channels',
+        ]);
     }
 
     openAccountInfo(): void {

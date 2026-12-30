@@ -21,6 +21,52 @@ async function withUpstreamServer(
 }
 
 describe('web backend stream proxy', () => {
+    it('keeps the browser User-Agent on VOD requests without a playlist override', async () => {
+        await withUpstreamServer(
+            (req, res) => {
+                if (req.headers['user-agent'] !== 'BrowserTest/1.0') {
+                    res.writeHead(403).end();
+                    return;
+                }
+                if (req.url === '/movie/test.mp4') {
+                    res.writeHead(302, { Location: '/media.mp4' }).end();
+                    return;
+                }
+                expect(req.headers.range).toBe('bytes=0-3');
+                expect(req.headers.cookie).toBeUndefined();
+                expect(req.headers.authorization).toBeUndefined();
+                expect(req.headers.referer).toBeUndefined();
+                res.writeHead(206, {
+                    'Content-Type': 'video/mp4',
+                    'Content-Range': 'bytes 0-3/8',
+                    'Content-Length': '4',
+                }).end('test');
+            },
+            async (origin) => {
+                const app = createWebBackendApp({ allowPrivateNetworkTargets: true });
+                await withServer(app, async (base) => {
+                    const registration = await fetch(`${base}/stream-targets`, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ url: `${origin}/movie/test.mp4` }),
+                    });
+                    const { path } = (await registration.json()) as { path: string };
+                    const media = await fetch(base + path, {
+                        headers: {
+                            'User-Agent': 'BrowserTest/1.0',
+                            Range: 'bytes=0-3',
+                            Referer: 'https://app.example.test/',
+                            Cookie: 'test=private',
+                            Authorization: 'Bearer synthetic',
+                        },
+                    });
+                    expect(media.status).toBe(206);
+                    expect(await media.text()).toBe('test');
+                });
+            }
+        );
+    });
+
     it('proxies binary media with Range support, HEAD support, and security headers', async () => {
         const payload = Buffer.from('0123456789abcdefghijklmnopqrstuvwxyz');
         let lastUserAgent: string | undefined;

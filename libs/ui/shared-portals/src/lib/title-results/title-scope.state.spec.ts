@@ -1,7 +1,13 @@
+import type { Mock } from 'vitest';
 import { signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { Router } from '@angular/router';
-import { CatalogTitleMatchService } from '@iptvnator/services';
+import { CatalogTitleMatchService } from '@iptvnator/services/catalog-title-match';
+import {
+    SourceChoiceService,
+    SourceStatusService,
+    type SourceChoiceOptions,
+} from '@iptvnator/portal/shared/data-access';
 import type { CatalogTitleMatch } from '@iptvnator/shared/interfaces';
 import {
     createTitleScopeState,
@@ -38,8 +44,15 @@ function match(
 }
 
 describe('createTitleScopeState', () => {
-    const navigate = jest.fn();
-    let matchTitles: jest.Mock;
+    const navigate = vi.fn();
+    const rankOf = vi.fn(
+        (options: SourceChoiceOptions) =>
+            ({ playlistId }: CatalogTitleMatch) => ({
+                group: playlistId === options.currentPlaylistId ? 0 : 1,
+                order: 0,
+            })
+    );
+    let matchTitles: Mock;
     const titles = signal<readonly Title[]>([]);
     const subject = signal<unknown>('a');
 
@@ -64,12 +77,23 @@ describe('createTitleScopeState', () => {
 
     beforeEach(() => {
         navigate.mockReset();
-        matchTitles = jest.fn().mockResolvedValue([match('Heat')]);
+        matchTitles = vi.fn().mockResolvedValue([match('Heat')]);
         titles.set([heat, fargo]);
         subject.set('a');
         TestBed.configureTestingModule({
             providers: [
-                { provide: Router, useValue: { navigate } },
+                {
+                    provide: SourceStatusService,
+                    useValue: { supportsStatusFilter: false },
+                },
+                {
+                    provide: SourceChoiceService,
+                    useValue: { sources: () => new Map(), rankOf },
+                },
+                {
+                    provide: Router,
+                    useValue: { navigate, url: '/workspace/person/7' },
+                },
                 {
                     provide: CatalogTitleMatchService,
                     useValue: {
@@ -132,7 +156,10 @@ describe('createTitleScopeState', () => {
         await Promise.resolve();
         await Promise.resolve();
 
-        expect(matchTitles).toHaveBeenCalledWith(['Heat', 'Fargo TV', 'Fargo']);
+        expect(matchTitles).toHaveBeenCalledWith(
+            ['Heat', 'Fargo TV', 'Fargo'],
+            { includeStalker: true }
+        );
         expect(state.isMatchingGlobal()).toBe(false);
         expect(state.items()[0]).toEqual(
             expect.objectContaining({ available: true, availableIn: 'Second' })
@@ -141,18 +168,88 @@ describe('createTitleScopeState', () => {
         expect(state.showAvailabilityFilter()).toBe(true);
 
         state.openItem(heat);
-        expect(navigate).toHaveBeenLastCalledWith([
-            '/workspace/xtreams',
-            'xt-2',
-            'vod',
-            7,
-            70,
-        ]);
-        // No global hit: the current portal's search
+        expect(navigate).toHaveBeenLastCalledWith(
+            ['/workspace/xtreams', 'xt-2', 'vod', '7', '70'],
+            { state: undefined }
+        );
+        // No local hit: the global search, which also asks Stalker portals
+        state.openItem(fargo);
+        expect(navigate).toHaveBeenLastCalledWith(['/workspace/search'], {
+            queryParams: { q: 'Fargo TV' },
+        });
+
+        // Back in this portal the same title opens the portal's own search
+        state.onScopeChanged('portal');
         state.openItem(fargo);
         expect(navigate).toHaveBeenLastCalledWith(
             ['/workspace', 'stalker', 'pl-1', 'search'],
             { queryParams: { q: 'Fargo TV' } }
+        );
+    });
+
+    it('opens a title found in a Stalker local copy by handing its row over', async () => {
+        const row = { id: '42', name: 'Heat', category_id: '9' };
+        matchTitles.mockResolvedValue([
+            match('Heat', {
+                playlistId: 'st-3',
+                playlistName: 'Third',
+                categoryId: 0,
+                xtreamId: 0,
+                stalker: {
+                    section: 'vod',
+                    providerId: '42',
+                    categoryId: '9',
+                    item: row,
+                },
+            }),
+        ]);
+        const state = create();
+        state.onScopeChanged('global');
+        await Promise.resolve();
+        await Promise.resolve();
+
+        expect(state.items()[0]).toEqual(
+            expect.objectContaining({ available: true, availableIn: 'Third' })
+        );
+        state.openItem(heat);
+        expect(navigate).toHaveBeenLastCalledWith(
+            ['/workspace', 'stalker', 'st-3', 'vod', '9'],
+            {
+                state: {
+                    openStalkerItem: row,
+                    stalkerReturnTo: '/workspace/person/7',
+                },
+            }
+        );
+    });
+
+    it('opens the copy of the browsed source, and lists silent sources last', async () => {
+        matchTitles.mockResolvedValue([
+            match('Heat', { trailingYear: 1995 }),
+            match('Heat', { playlistId: 'pl-1', playlistName: 'Browsed' }),
+        ]);
+        const state = create();
+        state.onScopeChanged('global');
+        await Promise.resolve();
+        await Promise.resolve();
+
+        expect(state.items()[0].availableIn).toBe('Browsed');
+        expect(rankOf).toHaveBeenCalledWith({
+            currentPlaylistId: 'pl-1',
+            allowUnreachable: true,
+        });
+    });
+
+    it('sends every first name before any alternate name', async () => {
+        // The match service caps a call: alternates must be what it cuts
+        titles.set([fargo, heat]);
+        const state = create();
+        state.onScopeChanged('global');
+        await Promise.resolve();
+
+        expect(matchTitles).toHaveBeenCalledWith(
+            ['Fargo TV', 'Heat', 'Fargo'],
+            { includeStalker: true }
         );
     });
 

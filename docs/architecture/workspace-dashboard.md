@@ -91,9 +91,9 @@ Render rules:
    becomes a hero slide.
 4. Each rail is emitted via `@if (cards.length > 0)`. Empty rails are hidden
    — there is no "empty widget" placeholder.
-5. Hero slides prefer a stored `backdrop_url`, then the TMDB backdrop; when
-   both are missing the poster becomes a blurred wash plus key art on the
-   right instead of a flat panel.
+5. Hero slides prefer a stored `backdrop_url`, then the TMDB backdrop,
+   then the poster. See [Cinematic Hero](#cinematic-hero) for the
+   Recently added artwork fallback.
 6. Live favorites are promoted into their own live rail; movie/series
    favorites render in a separate `Favorite movies & series` rail
    (`favoriteMoviesAndSeriesCards`, `data-test-id="dashboard-favorite-vod-rail"`,
@@ -150,9 +150,19 @@ discovery slides open the detail page; live slides open the channel. TMDB
 extras (backdrop, rating, genres, overview, year) come from
 `DashboardHeroTmdbService` per featured title and vanish when TMDB is off.
 
-Artwork: a title's backdrop, else its poster blurred and scaled past the
-edges (no second, sharp copy); a live channel's logo sits on the right as key
-art over its own wash. Stalker hero posters follow the same saved artwork
+When a title has no wide backdrop, its poster fills the background with a
+blurred image. Recently added slides also show the sharp poster on the right,
+where live slides show the channel logo. The Recently added query includes
+the backdrop and TMDB identity saved by the detail page. With TMDB enabled,
+a saved TMDB backdrop is used only after the match store confirms there is
+no manual match or provider-only choice. If the active
+Recently added slide has no usable image after the optional TMDB lookup,
+`createDashboardAddedArtwork` asks Xtream for that title's details once per
+catalog row during the visit. It keeps only the row key and image URLs in
+memory. Neither a reload of the same row nor rotating back to the slide
+repeats a failed request.
+
+Stalker hero posters follow the same saved artwork
 selection and TMDB match checks as Continue Watching. Series titles drop their season marker
 (`splitSeasonSuffix`) — the `S1·E1` chip names the season. Chips are
 `app-meta-chip`; the primary is the details pages' light primary
@@ -508,8 +518,14 @@ all, and none inside the hero.
        recently watched movies/series and only shows titles present in an
        imported library, hiding itself below five matched cards; its rail
        label names the seed ("Because you watched X") when exactly one
-       seed contributed. `trendingCards` shows TMDB's weekly trending and
-       falls back to a prefilled global search for unmatched titles.
+       seed contributed. A watched title the viewer switched off and a
+       card they dismissed on the For you page (`ForYouPreferencesService`,
+       [labs.md](labs.md), "The For you lab") are left out, and while that
+       lab is on the rail's "See all" link opens the page. `trendingCards`
+       shows TMDB's weekly trending and falls back to a prefilled global
+       search for unmatched titles. Both open the copy whose source
+       responds; a title held only by a source that does not is dropped
+       from the recommendations and searched for from the trending rail.
        Contracts: `docs/architecture/tmdb-metadata-enrichment.md`
        ("Dashboard Integration").
     6. `sourceCards` — maps `recentPlaylists()` to rail cards. `recentPlaylists()`
@@ -519,7 +535,8 @@ all, and none inside the hero.
 3. `DashboardDataService` is passive on construction. The dashboard feature
    owns the initial reloads for recent items, favorites, and Xtream recently
    added rows on page entry.
-4. No dashboard-local `Layout` state, no localStorage keys, no migrations.
+4. No dashboard-local `Layout` state, no migrations. The one localStorage
+   document is the For you lab's list of muted titles and dismissed cards.
    Per-rail visibility is the one persisted preference, and it lives in the
    global settings store (`Settings.dashboardRails`), not in a
    dashboard-owned layout blob.
@@ -530,9 +547,9 @@ all, and none inside the hero.
 6. Xtream VOD and series detail pages opportunistically backfill
    `content.backdrop_url` when metadata exposes a backdrop, but that write
    must not refresh recently viewed ordering by itself.
-7. The dashboard feature triggers a fresh reload of DB-backed recent/favorite
-   rows on dashboard entry so newly backfilled backdrop data is visible as soon
-   as the user returns from a detail page.
+7. The dashboard feature reloads DB-backed recent, favorite and recently
+   added rows on entry so a newly saved backdrop is visible as soon as the
+   user returns from a detail page.
 8. Playback-position reloads are keyed by the VOD/series recent set and should
    call `reloadPlaybackPositions()` through `untracked()` so live-only recent
    changes do not trigger unnecessary IPC round-trips.

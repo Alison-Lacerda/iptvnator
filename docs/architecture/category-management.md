@@ -11,11 +11,13 @@ Xtream API playlists often contain many categories, some of which may be empty, 
 3. Clicking it opens the **Category Management Dialog**
 4. User sees all categories with checkboxes (checked = visible, unchecked = hidden)
 5. User can:
-    - Individually toggle categories
+    - Individually toggle categories, or Shift-click a second box to give every category between the two its state (`checkboxRange`)
     - Use "Select All" / "Deselect All" for the whole list, or "Select Filtered" / "Deselect Filtered" for search results
     - Search/filter categories by name
 6. On save, visibility preferences are persisted to the database
 7. Hidden categories disappear from the sidebar, and their content disappears from section lists, section searches, and Recently Added
+
+"Edit channels" in the live dialog opens the [channel editor](channel-visibility.md), which hides single channels.
 
 ## Technical Implementation
 
@@ -79,7 +81,7 @@ ALTER TABLE categories ADD COLUMN hidden INTEGER DEFAULT 0
 
 ### Store
 
-**File**: `libs/portal/xtream/data-access/src/lib/stores/features/with-content.feature.ts`
+**File**: `libs/portal/xtream/data-access/src/lib/stores/features/with-content.reload.ts` (wired in `with-content.feature.ts`)
 
 `reloadCategories()` (exposed on the `XtreamStore` facade via feature composition) refreshes categories from the database after visibility changes, ensuring the sidebar updates immediately.
 
@@ -91,6 +93,13 @@ ALTER TABLE categories ADD COLUMN hidden INTEGER DEFAULT 0
 - **No content deletion**: The category and its content remain in the database. Hiding filters section browsing/search and Recently Added; global advanced search retains its separate "visible categories only" option and its existing default.
 - **Runtime scope**: Section visibility filtering uses `supportsXtreamSqliteDataSource`, matching data-source selection. API-backed sources, including a partial Electron bridge using the PWA source, retain uncategorized and unknown-category items.
 - **Reactive updates**: Section lists and the Xtream Recently Added rails share the visible-content selector in `withSelection()`. Reloading categories after Save updates both, including hiding every category and subsequently restoring one. SQLite content references local category IDs, not provider `xtream_id` values.
+- Linked Xtream edits reload both categories and their filtered content on
+  desktop so that enabling a previously hidden category restores its items
+  immediately. Local changes only need to reload the categories.
+- **Dashboard Recently Added** uses the linked profile's effective Xtream
+  selection before each movie and series SQL limit. Uninitialized sections
+  and other providers keep their saved local visibility. The dashboard clears
+  the rail on a profile switch and discards late results for the previous profile.
 - **Display order**: The sidebar defaults to server order. Users can switch the
   category panel to `A-Z` or `Z-A` from the sort menu next to category search.
 - **Selection scrolling**: After a selection change the panel reads the
@@ -222,7 +231,7 @@ libs/portal/shared/ui/src/lib/components/
 libs/portal/xtream/data-access/src/lib/
 ├── data-sources/
 │   └── electron-xtream-data-source.ts # Reads/passes hidden categories on save
-└── stores/features/with-content.feature.ts # reloadCategories() (exposed on XtreamStore)
+└── stores/features/with-content.reload.ts # reloadCategories() (exposed on XtreamStore)
 
 apps/web/src/assets/i18n/
 └── en.json                      # Added translation keys

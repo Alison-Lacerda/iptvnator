@@ -8,8 +8,12 @@ import {
     ServerStorageStatusService,
     SETTINGS_PROFILES_STATE,
     type SettingsProfilesState,
+    SettingsStore,
 } from '@iptvnator/services';
-import { EMBEDDED_MPV_SUPPORT_RECHECK_MS } from '@iptvnator/shared/interfaces';
+import {
+    DEFAULT_LABS_SETTINGS,
+    EMBEDDED_MPV_SUPPORT_RECHECK_MS,
+} from '@iptvnator/shared/interfaces';
 import { SETTINGS_SEARCH_ENTRIES } from './settings-search-entries';
 import { SETTINGS_SECTION_DEFINITIONS } from './settings-search-sections';
 import { SettingsSearchService } from './settings-search.service';
@@ -34,17 +38,21 @@ interface RuntimeStub {
     supportsProviderEpg: boolean;
     supportsRemoteControl: boolean;
     supportsStartupWindowMode: boolean;
+    supportsCouchMode: boolean;
+    usesCustomWindowControls: boolean;
     supportsPortalConnectivityGuard: boolean;
     supportsManagedExternalPlayers: boolean;
     supportsExternalPlayerPathSettings: boolean;
     supportsEmbeddedMpv: boolean;
     supportsStorageUsage: boolean;
+    isPwa: boolean;
 }
 
 function setup(
     runtime: Partial<RuntimeStub> = {},
     serverStorage = false,
-    profiles: SettingsProfilesState = 'unsupported'
+    profiles: SettingsProfilesState = 'unsupported',
+    labExplore = false
 ) {
     const router = { navigate: jest.fn().mockResolvedValue(true) };
     TestBed.configureTestingModule({
@@ -63,6 +71,7 @@ function setup(
                     supportsProviderEpg: false,
                     supportsRemoteControl: false,
                     supportsStartupWindowMode: false,
+                    usesCustomWindowControls: false,
                     supportsPortalConnectivityGuard: false,
                     supportsManagedExternalPlayers: false,
                     supportsExternalPlayerPathSettings: false,
@@ -81,6 +90,15 @@ function setup(
                 useValue: signal<SettingsProfilesState>(profiles).asReadonly(),
             },
             {
+                provide: SettingsStore,
+                useValue: {
+                    labs: signal({
+                        ...DEFAULT_LABS_SETTINGS,
+                        explore: labExplore,
+                    }).asReadonly(),
+                },
+            },
+            {
                 provide: TranslateService,
                 useValue: {
                     instant: (key: string) => TRANSLATIONS[key] ?? key,
@@ -97,6 +115,8 @@ const DESKTOP: Partial<RuntimeStub> = {
     supportsEpgDataManagement: true,
     supportsRemoteControl: true,
     supportsStartupWindowMode: true,
+    supportsCouchMode: true,
+    usesCustomWindowControls: true,
     supportsPortalConnectivityGuard: true,
     supportsManagedExternalPlayers: true,
     supportsExternalPlayerPathSettings: true,
@@ -149,6 +169,17 @@ describe('SettingsSearchService', () => {
         });
     });
 
+    it('finds the mini player in Playback through its old Labs keywords', () => {
+        const { service } = setup();
+        expect(service.search('floating')[0].entry).toMatchObject({
+            id: 'mini-player',
+            section: 'playback',
+        });
+        expect(service.visibleEntries().map(({ id }) => id)).not.toContain(
+            'labs-miniPlayer'
+        );
+    });
+
     it('gives every entry a unique id and a known section', () => {
         const ids = SETTINGS_SEARCH_ENTRIES.map((entry) => entry.id);
         const sectionIds = new Set(
@@ -189,6 +220,7 @@ describe('SettingsSearchService', () => {
         expect(entries).not.toContain('epg-view-mode');
         expect(entries).not.toContain('recording-folder');
         expect(entries).not.toContain('mpv-player-path');
+        expect(entries).not.toContain('hide-window-controls');
         expect(entries).toContain('theme');
         expect(service.search('guide')).toEqual([]);
     });
@@ -206,6 +238,15 @@ describe('SettingsSearchService', () => {
         expect(entries).not.toContain('epg-sources');
         expect(entries).not.toContain('prefer-uploaded-epg');
         expect(entries).not.toContain('epg-clear-data');
+        expect(entries).not.toContain('labs-webCatchUp');
+    });
+
+    it('offers the web catch-up lab only in the web version', () => {
+        const { service } = setup({ supportsProviderEpg: true, isPwa: true });
+
+        const entries = service.visibleEntries().map(({ id }) => id);
+
+        expect(entries).toContain('labs-webCatchUp');
     });
 
     it('offers the desktop rows that need no probe on a capable runtime', () => {
@@ -216,16 +257,40 @@ describe('SettingsSearchService', () => {
         expect(entries).toContain('epg-view-mode');
         expect(entries).toContain('remote-control-port');
         expect(entries).toContain('mpv-player-path');
+        expect(entries).toContain('hide-window-controls');
         expect(entries).not.toContain('vod-auto-failover');
+        expect(entries).not.toContain('group-versions');
         // Embedded MPV rows wait for the support probe.
         expect(entries).not.toContain('embedded-mpv-extra-options');
-        expect(entries).not.toContain('embedded-mpv-frame-copy');
+        expect(entries).not.toContain('embedded-mpv-native-view');
         expect(entries).not.toContain('embedded-mpv-screen-resolution');
         // Connecting a server is available before any connection exists.
         expect(entries).toContain('source-server');
         expect(entries).toContain('storage-usage');
-        // The three Profiles rows stay out until profiles are available.
-        expect(entries.length).toBe(SETTINGS_SEARCH_ENTRIES.length - 10);
+        // The three Profiles rows stay out until profiles are available, and
+        // the two Explore option rows until that lab is on.
+        expect(entries.length).toBe(SETTINGS_SEARCH_ENTRIES.length - 14);
+    });
+
+    it('offers the Explore options page only while that lab is on', () => {
+        const off = setup(DESKTOP).service;
+        expect(off.visibleSections().map(({ id }) => id)).toContain('labs');
+        expect(off.visibleSections().map(({ id }) => id)).not.toContain(
+            'explore'
+        );
+        expect(off.visibleEntries().map(({ id }) => id)).toContain(
+            'labs-explore'
+        );
+
+        TestBed.resetTestingModule();
+        const on = setup(DESKTOP, false, 'unsupported', true).service;
+        expect(on.visibleSections().map(({ id }) => id)).toContain('explore');
+        expect(on.visibleEntries().map(({ id }) => id)).toEqual(
+            expect.arrayContaining([
+                'explore-max-links',
+                'explore-available-only',
+            ])
+        );
     });
 
     it('indexes Android settings when the handheld shell can open them', () => {
@@ -298,7 +363,7 @@ describe('SettingsSearchService', () => {
             expect(entries).toContain('embedded-mpv-auto-reconnect');
             // Frame copy is not available on this machine, so the row the
             // settings page never renders must not be offered either.
-            expect(entries).not.toContain('embedded-mpv-frame-copy');
+            expect(entries).not.toContain('embedded-mpv-native-view');
             expect(service.ensureEmbeddedMpvSupportLoaded()).toBeUndefined();
             expect(getEmbeddedMpvSupport).toHaveBeenCalledTimes(1);
         });
@@ -313,7 +378,7 @@ describe('SettingsSearchService', () => {
             await service.ensureEmbeddedMpvSupportLoaded();
 
             expect(service.visibleEntries().map(({ id }) => id)).toContain(
-                'embedded-mpv-frame-copy'
+                'embedded-mpv-native-view'
             );
         });
 

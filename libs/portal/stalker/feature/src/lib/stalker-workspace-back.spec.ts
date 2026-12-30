@@ -5,7 +5,7 @@ import {
     WorkspaceBackNavigationService,
     WorkspaceBackParent,
 } from '@iptvnator/portal/shared/data-access';
-import { CatalogTitleMatchService } from '@iptvnator/services';
+import { CatalogTitleMatchService } from '@iptvnator/services/catalog-title-match';
 import { TmdbEnrichmentService } from '@iptvnator/shared/tmdb-runtime';
 import { StalkerActorRouteComponent } from './stalker-actor-route.component';
 import { StalkerDiscoverRouteComponent } from './stalker-discover-route.component';
@@ -39,7 +39,10 @@ describe('Stalker workspace Back parents', () => {
                 { provide: WorkspaceBackNavigationService, useValue: { back } },
                 {
                     provide: TmdbEnrichmentService,
-                    useValue: { discoverTitles: jest.fn() },
+                    useValue: {
+                        discoverTitles: jest.fn(),
+                        isEnabled: () => true,
+                    },
                 },
                 {
                     provide: CatalogTitleMatchService,

@@ -43,6 +43,7 @@ import {
     DbStores,
     isM3uRecentlyViewedItem,
     M3uFavoriteChannel,
+    M3uFavoritesDocument,
     M3uRecentlyViewedItem,
     Playlist,
     type PlaylistMeta,
@@ -51,10 +52,14 @@ import {
     PlaylistRecentIdentity,
     PlaylistUpdateState,
     applyStalkerCategoryVisibility,
+    emptyChannelVisibility,
+    type ChannelVisibilityState,
+    isFullStalkerPortalPlaylist,
     type StalkerCategoryVisibilityChanges,
     StalkerPortalItem,
     withExplicitStalkerPortalFlag,
 } from '@iptvnator/shared/interfaces';
+import { stalkerSessionFingerprint } from '@iptvnator/shared/interfaces/stalker-session';
 import { PLAYLIST_DELETE_CLEANUP } from './playlist-delete-cleanup.token';
 import {
     runWithPlaylistAuthorityMutation,
@@ -1074,8 +1079,10 @@ export class PlaylistsService {
      * next app start can re-present the token (the portal handshake is
      * idempotent) and keep the portal's own watchdog cadence — reusing a
      * token skips the `get_profile` that carries the cadence, so it has to
-     * survive with the token. No-ops when the playlist row does not exist
-     * yet: the import flow saves both with the playlist itself.
+     * survive with the token. The write is conditional on the row still
+     * carrying the connection that negotiated the session. No-ops when the
+     * playlist row does not exist yet: the import flow saves both with the
+     * playlist itself.
      */
     updateStalkerSession(
         playlistId: string,
@@ -1086,11 +1093,16 @@ export class PlaylistsService {
             stalkerTimeslot?: number;
         }
     ) {
-        return this.serializePlaylistWrite(playlistId, async () => {
-            const playlist = await firstValueFrom(
-                this.getPlaylistById(playlistId)
-            );
-            if (!playlist) {
+        return this.transformPlaylistMeta(playlistId, (playlist) => {
+            // The session belongs to one exact full-portal configuration.
+            // If sync, Edit or repair moved the row while authentication was
+            // on the wire, this older result must not replace the newer one.
+            if (
+                !session.stalkerSessionIdentity ||
+                !isFullStalkerPortalPlaylist(playlist) ||
+                stalkerSessionFingerprint(playlist) !==
+                    session.stalkerSessionIdentity
+            ) {
                 return null;
             }
 
@@ -1098,13 +1110,13 @@ export class PlaylistsService {
             // `undefined`: a portal that stops advertising one must not leave
             // a stale value behind for the next restart to re-apply, since
             // reusing the token skips the profile that would correct it.
-            return this.persistPlaylistMutation({
+            return {
                 ...playlist,
                 stalkerToken: session.stalkerToken,
                 stalkerSessionIdentity: session.stalkerSessionIdentity,
                 stalkerWatchdogTimeout: session.stalkerWatchdogTimeout,
                 stalkerTimeslot: session.stalkerTimeslot,
-            });
+            };
         });
     }
 
@@ -1231,6 +1243,37 @@ export class PlaylistsService {
         });
     }
 
+    /** Edits the state the source has at write time, not the caller's copy. */
+    updateChannelVisibility(
+        playlistId: string,
+        edit: (current: ChannelVisibilityState) => ChannelVisibilityState
+    ): Observable<ChannelVisibilityState> {
+        const apply = (playlist: Playlist) => ({
+            ...playlist,
+            channelVisibility: edit(
+                playlist.channelVisibility ?? emptyChannelVisibility()
+            ),
+        });
+        return this.serializePlaylistWrite(playlistId, async () => {
+            if (this.usesDocumentStore) {
+                const { playlist, save } =
+                    await this.openForMetaWrite(playlistId);
+                if (!playlist) throw new Error('Playlist no longer exists');
+                const next = apply(playlist);
+                await save(next);
+                return next.channelVisibility;
+            }
+            await this.ensureIndexedDbPlaylistMigrations();
+            const saved = await this.transformIndexedDbPlaylistMeta(
+                playlistId,
+                apply
+            );
+            if (!saved?.channelVisibility)
+                throw new Error('Playlist no longer exists');
+            return saved.channelVisibility;
+        });
+    }
+
     updateStalkerCategoryVisibility(
         playlistId: string,
         changes: StalkerCategoryVisibilityChanges
@@ -1337,6 +1380,16 @@ export class PlaylistsService {
         );
     }
 
+    /** Never save the result: it lacks the other channels. `null`: read the playlist. */
+    getM3uFavoritesDocument(
+        playlistId: string
+    ): Observable<M3uFavoritesDocument | null> {
+        const read = this.usesElectronStorage
+            ? this.documentStore?.dbGetM3uFavoritesDocument
+            : undefined;
+        return read ? this.runOnSqlite(() => read(playlistId)) : of(null);
+    }
+
     preparePortalFavoriteActions() {
         return import('./playlist-favorites');
     }
@@ -1393,23 +1446,12 @@ export class PlaylistsService {
         return combineLatest(
             positionUpdates.map((item) =>
                 this.serializePlaylistWrite(item.id, async () => {
-                    const playlist = await firstValueFrom(
-                        this.getPlaylistById(item.id)
+                    const { playlist, save } = await this.openForMetaWrite(
+                        item.id
                     );
-                    if (!playlist) {
-                        return null;
-                    }
-
-                    const nextPlaylist: Playlist = {
-                        ...playlist,
-                        position: item.changes.position,
-                    };
-
-                    const saved =
-                        await this.persistPlaylistMutation(nextPlaylist);
-                    return (
-                        this.usesDocumentStore ? saved : nextPlaylist
-                    ) as Playlist;
+                    return playlist
+                        ? save({ ...playlist, position: item.changes.position })
+                        : null;
                 })
             )
         );
@@ -1435,7 +1477,9 @@ export class PlaylistsService {
             );
         } catch (error) {
             this.notifications.error('HOME.PARSING_ERROR');
-            throw new Error(`Parsing failed, not a valid playlist: ${error}`);
+            throw new Error(`Parsing failed, not a valid playlist: ${error}`, {
+                cause: error,
+            });
         }
     }
 

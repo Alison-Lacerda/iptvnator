@@ -6,13 +6,14 @@ import { LiveOverlay, useLiveOverlay } from './live-overlay';
 import { useLiveBrowse } from './use-live-browse';
 import { useVodSequence } from './use-vod-sequence';
 import { useHomeFeature } from './use-home-feature';
+import { useArtworkPresentation } from './use-home-artwork';
 import { PageHeader } from './page-header';
 import { Favorites } from './favorites';
 import { History } from './history';
-import { usePlayerControls } from './player-controls';
+import { playerNeedsAttention, usePlayerControls } from './player-controls';
 import { useEffect, useRef } from 'preact/hooks';
 import { useTv } from './use-tv';
-import { mainNavigation } from './navigation';
+import { MainRail } from './main-rail';
 import { Sources } from './forms';
 import { Settings } from './settings';
 import type { TvBuildInfo } from './about';
@@ -21,8 +22,7 @@ import { Home, CatalogScreen } from './screens';
 import { Detail } from './detail';
 import { useDetailSeason } from './use-detail-season';
 import { Live } from './live';
-import { Backdrop, TvIcon } from '@iptvnator/tv/ui';
-import { useMetadata } from './use-metadata';
+import { Backdrop, pointerMoved } from '@iptvnator/tv/ui';
 import { useSeriesContext } from './use-series-context';
 import { useSeriesDetails } from './use-series-details';
 import { NativePlayerView } from './native-player-view';
@@ -31,15 +31,18 @@ import { useBackendUnavailable } from './use-backend-unavailable';
 import { ConnectionAlerts } from './connection-alerts';
 import { PersonPage } from './person-page';
 import type { FilmographyMemory } from './use-filmography-search';
-export function TvApp({ buildInfo }: { buildInfo: TvBuildInfo }) {
+import type { ProfileSession } from './profile-session';
+export function TvApp({
+    buildInfo,
+    session,
+}: {
+    buildInfo: TvBuildInfo;
+    session: ProfileSession;
+}) {
     const personMemory = useRef<FilmographyMemory>(new WeakMap());
-    const settingsMemory = useRef<SettingsMemory>({
-        category: 'connection',
-        controls: {},
-        scroll: {},
-    });
+    const settingsMemory = useRef(createSettingsMemory());
     const video = useRef<HTMLVideoElement>(null);
-    const tv = useTv(video);
+    const tv = useTv(video, session);
     const backendUnavailable = useBackendUnavailable({
         enabled: tv.connectionEnabled,
         connecting: tv.connecting,
@@ -96,102 +99,36 @@ export function TvApp({ buildInfo }: { buildInfo: TvBuildInfo }) {
     });
     const r = tv.route;
     const vod = useVodSequence(tv);
-    const feature = useHomeFeature(
-        tv,
-        homeActions.leave,
-        vod.lists,
-        vod.revision
-    );
-    const cinematic = r.view === 'home' || r.view === 'detail';
-    const metadata = useMetadata(
-        r.view === 'detail'
-            ? tv.selected
-            : r.view === 'home'
-              ? feature.item
-              : undefined,
-        tv.data.tmdb
-    );
-    const display = {
-        ...tv,
-        selected: r.view === 'detail' ? metadata.item : tv.selected,
-        home:
-            r.view === 'home' && metadata.item
-                ? tv.home.map((item) =>
-                      item.id === metadata.item?.id ? metadata.item : item
-                  )
-                : tv.home,
-    };
-    const element = video.current;
+    const feature = useHomeFeature(tv, vod.lists, vod.revision);
+    const {
+        artworkCache,
+        homeArtwork,
+        cinematic,
+        metadata,
+        featured,
+        display,
+    } = useArtworkPresentation(tv, feature);
     const controls = usePlayerControls(
         tv.fullscreen,
-        !!overlay.panel || (element?.paused ?? true)
+        !!overlay.panel || !tv.player.current?.canAutoHideControls,
+        playerNeedsAttention(tv, vod, homeActions, seriesDetails),
+        !!tv.player.current?.hasVerifiedPictureMotion
     );
     const openSources = () => {
         homeActions.leave();
         tv.navigate('sources');
     };
     return (
-        <div
-            class={`tv-app ${tv.data.layout}`}
-            onMouseMove={(event) => {
-                if (!event.movementX && !event.movementY) return;
-                const button = (event.target as HTMLElement).closest('button');
-                if (
-                    button &&
-                    !button.hasAttribute('data-tv-pointer-only') &&
-                    button !== document.activeElement
-                )
-                    button.focus({ preventScroll: true });
-            }}
-        >
-            {!tv.storageReady ? (
-                <section
-                    class="source-form storage-recovery"
-                    aria-label="Saved TV data"
-                >
-                    <h1>IPTVnator TV</h1>
-                    {tv.storageError ? (
-                        <>
-                            <p role="alert">{tv.storageError}</p>
-                            <button
-                                autoFocus
-                                onClick={() => void tv.retryStorage()}
-                            >
-                                Retry reading saved data
-                            </button>
-                        </>
-                    ) : (
-                        <p role="status">Loading saved TV data…</p>
-                    )}
-                </section>
-            ) : null}
-            <aside hidden={tv.fullscreen || !tv.storageReady}>
-                <div class="wordmark">
-                    ip<span>tv</span>nator<small>TV EDITION</small>
-                </div>
-                <nav aria-label="Main navigation">
-                    {mainNavigation.map(([view, label]) => (
-                        <button
-                            data-focus={`nav:${view}`}
-                            aria-current={r.view === view ? 'page' : undefined}
-                            onClick={() => {
-                                homeActions.leave();
-                                tv.navigate(view);
-                            }}
-                        >
-                            <span class="nav-icon" aria-hidden="true">
-                                <TvIcon name={view} />
-                            </span>
-                            {label}
-                        </button>
-                    ))}
-                </nav>
-                <div class="side-caption">
-                    YOUR SOURCES.
-                    <br />
-                    YOUR SCREEN.
-                </div>
-            </aside>
+        <div class={`tv-app ${tv.data.layout}`} onMouseMove={pointerMoved}>
+            <MainRail
+                current={r.view}
+                profile={profileNav(session)}
+                hidden={tv.fullscreen || !tv.storageReady}
+                open={(view) => {
+                    homeActions.leave();
+                    tv.navigate(view);
+                }}
+            />
             <main
                 hidden={tv.fullscreen || !tv.storageReady}
                 class={
@@ -204,7 +141,7 @@ export function TvApp({ buildInfo }: { buildInfo: TvBuildInfo }) {
                             : ''
                 }
             >
-                {cinematic ? <Backdrop item={metadata.item} /> : null}
+                {cinematic ? <Backdrop item={featured} /> : null}
                 <PageHeader tv={tv} cancelOpening={homeActions.leave} />
                 <HomeSourceStatus actions={homeActions} />
                 {metadata.failed ? (
@@ -241,6 +178,7 @@ export function TvApp({ buildInfo }: { buildInfo: TvBuildInfo }) {
                     <Home
                         tv={display}
                         feature={{ ...feature, item: metadata.item }}
+                        artwork={homeArtwork}
                         actions={homeActions}
                         detailsBusy={seriesDetails.busy || homeActions.pending}
                     />
@@ -251,6 +189,7 @@ export function TvApp({ buildInfo }: { buildInfo: TvBuildInfo }) {
                         tv={tv}
                         memory={settingsMemory.current}
                         buildInfo={buildInfo}
+                        cancelOpening={homeActions.leave}
                     />
                 ) : r.view === 'live' ? (
                     <Live
@@ -262,9 +201,17 @@ export function TvApp({ buildInfo }: { buildInfo: TvBuildInfo }) {
                         openGrid={overlay.openGrid}
                     />
                 ) : r.view === 'favorites' ? (
-                    <Favorites tv={tv} actions={homeActions} />
+                    <Favorites
+                        tv={tv}
+                        actions={homeActions}
+                        artworkCache={artworkCache}
+                    />
                 ) : r.view === 'history' ? (
-                    <History tv={tv} actions={homeActions} />
+                    <History
+                        tv={tv}
+                        actions={homeActions}
+                        artworkCache={artworkCache}
+                    />
                 ) : r.view === 'person' ? (
                     <PersonPage
                         key={`${tv.data.activeId}:${r.person?.tmdbId}`}
@@ -307,4 +254,26 @@ export function TvApp({ buildInfo }: { buildInfo: TvBuildInfo }) {
             <LiveOverlay tv={tv} browse={browse} overlay={overlay} />
         </div>
     );
+}
+
+function createSettingsMemory(): SettingsMemory {
+    return {
+        category: 'connection',
+        controls: {},
+        scroll: {},
+    };
+}
+
+function profileNav(session: ProfileSession) {
+    const profile =
+        session.repo.current?.activeProfile ??
+        session.profiles?.profiles.find((item) => item.id === 'default');
+    return session.canChoose
+        ? {
+              name: session.profileName,
+              colour: profile?.colour,
+              emoji: profile?.emoji,
+              open: session.openPicker,
+          }
+        : undefined;
 }

@@ -27,6 +27,7 @@ import {
     SimilarRailComponent,
     type SimilarRailItem,
     VodMoreMenuComponent,
+    VodSourcesChipComponent,
     favoriteIcon,
     scrollToCastCrewRow,
 } from '@iptvnator/ui/components';
@@ -40,7 +41,8 @@ import {
     type PlaybackFallbackRequest,
     PortalInlinePlayerComponent,
 } from '@iptvnator/ui/playback';
-import { DownloadsService, SettingsStore } from '@iptvnator/services';
+import { SettingsStore } from '@iptvnator/services';
+import { DownloadsService } from '@iptvnator/services/downloads';
 import { type TmdbMatchContext } from '@iptvnator/shared/tmdb-runtime';
 import {
     getXtreamVodInfo,
@@ -60,6 +62,7 @@ import { VodDetailsMenuService } from './vod-details-menu.service';
 import { VodDetailsSelectionService } from './vod-details-selection.service';
 import { VodDetailsSimilarService } from './vod-details-similar.service';
 import { VodMultiSourceHostService } from './vod-multi-source-host.service';
+import { XtreamDetailLoadErrorComponent } from '../xtream-detail-load-error/xtream-detail-load-error.component';
 import {
     createXtreamDetailsInitGate,
     isXtreamDetailsIdle,
@@ -101,6 +104,8 @@ import {
         MetaChipComponent,
         SimilarRailComponent,
         VodMoreMenuComponent,
+        VodSourcesChipComponent,
+        XtreamDetailLoadErrorComponent,
     ],
 })
 export class VodDetailsRouteComponent implements OnInit, OnDestroy {
@@ -234,6 +239,8 @@ export class VodDetailsRouteComponent implements OnInit, OnDestroy {
             supersedePendingSwitch: () =>
                 this.multiSource.supersedePendingSwitch(),
             resetTarget: this.msUi.primaryTarget,
+            resumeFromMiniPlayer: () =>
+                void this.onPrimaryAction(this.playableVodItem()),
             reportExternalLaunchFailure: (error) => {
                 this.logger.error('External launch failed', error);
                 this.notifications.error('PORTALS.PLAYBACK_ERROR');
@@ -242,9 +249,7 @@ export class VodDetailsRouteComponent implements OnInit, OnDestroy {
 
         effect(() => {
             const position = this.playback.vodPlaybackPosition();
-            if (!position) {
-                return;
-            }
+            if (!position) return;
 
             if (this.inlinePlayback()) {
                 // Seeding only: the inline player reports the live timecode
@@ -316,6 +321,7 @@ export class VodDetailsRouteComponent implements OnInit, OnDestroy {
             // remaining time describe that copy, not the route's row.
             position: this.msUi.primaryPosition,
             hasPlaybackPosition: this.hasPlaybackPosition,
+            pinnedCopy: this.msUi.pinnedCopy,
             isOfflinePrimary: this.isOfflinePrimary,
             externalLabel: this.externalPrimaryLabel,
             externalIcon: this.externalPrimaryIcon,
@@ -570,7 +576,7 @@ export class VodDetailsRouteComponent implements OnInit, OnDestroy {
     }
 
     goBack(): void {
-        this.playback.closeInlinePlayer();
+        this.playback.closeBeforeLeaving();
         this.navigation.back();
     }
 
@@ -579,6 +585,7 @@ export class VodDetailsRouteComponent implements OnInit, OnDestroy {
     }
 
     readonly multiSourceTitle = this.msUi.multiSourceTitle;
+    readonly versions = this.msUi.versions;
     readonly activeSourceCaption = this.msUi.activeSourceCaption;
 
     playFromSource(sourceId: string): void {

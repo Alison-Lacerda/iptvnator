@@ -1,10 +1,9 @@
 import { computed, effect, inject, Injectable, signal } from '@angular/core';
 import { TranslateService } from '@ngx-translate/core';
 import { PlaylistRefreshActionService } from '@iptvnator/playlist/shared/ui';
-import {
-    RuntimeCapabilitiesService,
-    injectTranslationTick,
-} from '@iptvnator/services';
+import type { CatalogSyncView } from '@iptvnator/ui/components';
+import { RuntimeCapabilitiesService } from '@iptvnator/services';
+import { injectTranslationTick } from '@iptvnator/services/translation-tick';
 import {
     XTREAM_LOCAL_LOAD_OVERLAY_DELAY_MS,
     type XtreamImportPhaseTone,
@@ -17,9 +16,14 @@ import {
     buildXtreamImportSourceLabel,
     buildXtreamImportTypeLabel,
     buildXtreamRefreshPreparationPhaseLabel,
+    buildXtreamRefreshPreparationTone,
     buildXtreamRefreshPreparationProgressLabel,
     formatLocalizedNumber,
 } from './helpers/workspace-shell-import-labels';
+import {
+    buildXtreamCatalogSyncView,
+    toCatalogSyncType,
+} from './helpers/workspace-shell-catalog-sync';
 import { WorkspaceShellRouteStateService } from './workspace-shell-route-state.service';
 import { WorkspacePortalStoresService } from './portal-stores/workspace-portal-stores.service';
 
@@ -103,17 +107,45 @@ export class WorkspaceShellXtreamImportService {
             return false;
         }
 
-        const isPreparingCurrentPlaylist =
-            this.isRefreshPreparationRunningForPlaylist(context.playlistId);
+        const isImportDrivenSection =
+            section === 'vod' ||
+            section === 'live' ||
+            section === 'series' ||
+            section === 'search' ||
+            section === 'recently-added';
+        if (!isImportDrivenSection) {
+            return false;
+        }
 
-        return (
-            (this.isImportRunning() || isPreparingCurrentPlaylist) &&
-            (section === 'vod' ||
-                section === 'live' ||
-                section === 'series' ||
-                section === 'search' ||
-                section === 'recently-added')
-        );
+        if (this.isRefreshPreparationRunningForPlaylist(context.playlistId)) {
+            return true;
+        }
+        // After a refresh the content stays gated until the parked user
+        // data is replayed, which happens only once every type is saved.
+        if (this.xtreamStore()?.isAwaitingRestoreImport()) {
+            return true;
+        }
+        if (!this.isImportRunning()) {
+            return false;
+        }
+
+        // A catalog section waits only for its own type: the import
+        // publishes each type as soon as it is saved, and the rest keeps
+        // loading behind the header sync indicator. Search and Recently
+        // added read every type, so they wait for the whole import.
+        // The store may still hold the source that was open before: its
+        // import keeps publishing types while the routed source waits.
+        // A section that already shows the first page of its saved list has
+        // something to look at: the rest arrives under it, not behind a pane.
+        const store = this.xtreamStore();
+        const sectionType = toCatalogSyncType(section);
+        return sectionType && store?.playlistId() === context.playlistId
+            ? store.contentLoadStateByType()[sectionType] !== 'ready' &&
+                  !(
+                      store.selectedContentType() === sectionType &&
+                      store.catalogHeadItems()
+                  )
+            : true;
     });
 
     /**
@@ -125,7 +157,10 @@ export class WorkspaceShellXtreamImportService {
      * a refresh.
      */
     private readonly isOverlayImmediate = computed(() => {
-        if (this.xtreamStore()?.isImporting()) {
+        if (
+            this.xtreamStore()?.isImporting() ||
+            this.xtreamStore()?.isAwaitingRestoreImport()
+        ) {
             return true;
         }
         if (this.routeState.currentRoute().kind === 'dashboard') {
@@ -144,6 +179,45 @@ export class WorkspaceShellXtreamImportService {
             this.isOverlayWanted() &&
             (this.isOverlayImmediate() || this.localLoadDelayElapsed())
     );
+
+    /**
+     * Header sync indicator: shown while a remote import runs for the
+     * loaded source, one row per enabled content type. `null` hides it,
+     * which covers warm opens that only read the saved catalog.
+     */
+    readonly catalogSyncView = computed<CatalogSyncView | null>(() => {
+        this.languageTick();
+        const store = this.xtreamStore();
+        if (
+            !store ||
+            !this.isImportRunning() ||
+            !store.isImporting() ||
+            this.activeRefreshPreparation()
+        ) {
+            return null;
+        }
+
+        return buildXtreamCatalogSyncView({
+            // Only the SQLite catalog honors the per-source type selection.
+            enabledTypes: this.isElectron
+                ? store.currentPlaylist()?.xtreamContentTypes
+                : undefined,
+            loadStates: store.contentLoadStateByType(),
+            activeType: store.activeImportContentType(),
+            current: store.activeImportCurrentCount(),
+            total: store.activeImportTotalCount(),
+            cancelling: this.isCancellingXtreamImport(),
+            canCancel: this.canCancelXtreamImport(),
+            sectionsOpen: !store.isAwaitingRestoreImport(),
+            translate: this.translateText,
+            formatNumber: (value) =>
+                formatLocalizedNumber(
+                    value,
+                    this.translate.currentLang,
+                    this.translate.defaultLang
+                ),
+        });
+    });
 
     readonly xtreamImportTitleLabel = computed(() => {
         this.languageTick();
@@ -191,8 +265,9 @@ export class WorkspaceShellXtreamImportService {
     });
 
     readonly xtreamImportPhaseTone = computed<XtreamImportPhaseTone>(() => {
-        if (this.activeRefreshPreparation()) {
-            return 'local';
+        const preparation = this.activeRefreshPreparation();
+        if (preparation) {
+            return buildXtreamRefreshPreparationTone(preparation.phase);
         }
 
         return buildXtreamImportPhaseTone(this.xtreamImportPhase());
@@ -227,7 +302,9 @@ export class WorkspaceShellXtreamImportService {
         this.languageTick();
         if (this.activeRefreshPreparation()) {
             return this.translateText(
-                'WORKSPACE.SHELL.XTREAM_REFRESH_DETAIL_LOCAL'
+                this.xtreamImportPhaseTone() === 'remote'
+                    ? 'WORKSPACE.SHELL.XTREAM_IMPORT_DETAIL_REMOTE'
+                    : 'WORKSPACE.SHELL.XTREAM_REFRESH_DETAIL_LOCAL'
             );
         }
 

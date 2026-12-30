@@ -1,3 +1,4 @@
+import { Store } from '@ngrx/store';
 import { signal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { By } from '@angular/platform-browser';
@@ -21,7 +22,8 @@ import {
     XtreamVodDetails,
     XtreamVodStream,
 } from '@iptvnator/shared/interfaces';
-import { DownloadsService, SettingsStore } from '@iptvnator/services';
+import { DataService, SettingsStore } from '@iptvnator/services';
+import { DownloadsService } from '@iptvnator/services/downloads';
 import { MatSnackBar } from '@angular/material/snack-bar';
 import { VodDetailsRouteComponent } from './vod-details-route.component';
 
@@ -152,6 +154,12 @@ describe('VodDetailsRouteComponent', () => {
                         constructVodStreamUrl,
                         addRecentItem,
                     },
+                },
+                // The error page asks the failed source for its state.
+                { provide: DataService, useValue: {} },
+                {
+                    provide: Store,
+                    useValue: { selectSignal: () => signal([]) },
                 },
                 {
                     provide: SettingsStore,

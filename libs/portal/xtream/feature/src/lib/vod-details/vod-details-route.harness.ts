@@ -1,3 +1,4 @@
+import { Store } from '@ngrx/store';
 import { Location } from '@angular/common';
 import { signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
@@ -9,7 +10,8 @@ import {
     PORTAL_PLAYER,
 } from '@iptvnator/portal/shared/util';
 import { XtreamStore } from '@iptvnator/portal/xtream/data-access/store';
-import { DownloadsService, SettingsStore } from '@iptvnator/services';
+import { DataService, SettingsStore } from '@iptvnator/services';
+import { DownloadsService } from '@iptvnator/services/downloads';
 import {
     VideoPlayer,
     XtreamCategory,
@@ -205,6 +207,9 @@ export async function configureVodDetailsRouteTestBed(
                     vodCategoriesPlaylistId: stubs.vodCategoriesPlaylistId,
                 },
             },
+            // The error page asks the failed source for its state.
+            { provide: DataService, useValue: {} },
+            { provide: Store, useValue: { selectSignal: () => signal([]) } },
             {
                 provide: SettingsStore,
                 useValue: {

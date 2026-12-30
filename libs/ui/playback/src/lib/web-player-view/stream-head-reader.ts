@@ -2,8 +2,27 @@ import { InjectionToken } from '@angular/core';
 import { PLAYBACK_SNIFF_BYTES } from '@iptvnator/playback/util';
 import type { ResolvedPortalPlayback } from '@iptvnator/shared/interfaces';
 import type { StreamHead, StreamHeadReader } from './web-player-source-sniff';
+import { isLocalStreamProxy } from './web-stream-proxy.service';
+import { resolveWebPlayerIsLive } from './web-player-playback-state';
 
 const SNIFF_TIMEOUT_MS = 6000;
+
+/** Use the failed request itself when available, including after a pause.
+ * Never reuse an earlier failure after a successful range or a new attempt. */
+export function recentMediaFailure(url: string): number | undefined {
+    if (!isLocalStreamProxy(url)) return undefined;
+    const entries = globalThis.performance?.getEntriesByName?.(url, 'resource');
+    const entry = entries?.[entries.length - 1] as
+        PerformanceResourceTiming | undefined;
+    if (
+        entry?.initiatorType === 'video' &&
+        performance.now() - entry.responseEnd < 5000 &&
+        entry.responseStatus >= 400 &&
+        entry.responseStatus <= 599
+    )
+        return entry.responseStatus;
+    return undefined;
+}
 
 /**
  * Reads the first bytes of a stream for engine sniffing.
@@ -33,15 +52,24 @@ export async function readStreamHead(
         return { head: result.head, contentType: result.contentType };
     }
     if (typeof fetch !== 'function') return null;
-    return fetchStreamHead(playback.streamUrl, signal);
+    return fetchStreamHead(
+        playback.streamUrl,
+        signal,
+        PLAYBACK_SNIFF_BYTES,
+        SNIFF_TIMEOUT_MS,
+        resolveWebPlayerIsLive(playback)
+    );
 }
 
 export async function fetchStreamHead(
     url: string,
     signal: AbortSignal,
     limit = PLAYBACK_SNIFF_BYTES,
-    timeoutMs = SNIFF_TIMEOUT_MS
+    timeoutMs = SNIFF_TIMEOUT_MS,
+    live = false
 ): Promise<StreamHead | null> {
+    if (signal.aborted) return null;
+    const proxied = isLocalStreamProxy(url);
     const controller = new AbortController();
     const cancel = () => controller.abort();
     signal.addEventListener('abort', cancel, { once: true });
@@ -50,9 +78,19 @@ export async function fetchStreamHead(
         const response = await fetch(url, {
             signal: controller.signal,
             cache: 'no-store',
-            credentials: 'omit',
+            credentials: proxied ? 'same-origin' : 'omit',
+            redirect: proxied ? 'error' : 'follow',
+            ...(proxied &&
+            !live &&
+            new URL(url, window.location.href).pathname.endsWith('.mp4')
+                ? { headers: { Range: `bytes=0-${limit - 1}` } }
+                : {}),
         });
-        if (!response.ok) return null;
+        if (!response.ok) {
+            return proxied && response.status >= 400 && response.status <= 599
+                ? { httpStatus: response.status }
+                : null;
+        }
         const contentType = response.headers.get('content-type') ?? undefined;
         const reader = response.body?.getReader();
         if (!reader) return { contentType };

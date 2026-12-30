@@ -39,10 +39,9 @@ import {
 } from '@iptvnator/playlist/shared/util';
 import {
     RuntimeCapabilitiesService,
-    SortBy,
-    SortService,
     SourceActivityService,
 } from '@iptvnator/services';
+import { SortBy, SortService } from '@iptvnator/services/sort';
 import {
     getXtreamContentRoute,
     PlaylistMeta,
@@ -94,10 +93,8 @@ export class RecentPlaylistsComponent {
     readonly searchQueryInput = input<string>('');
     readonly playlistClicked = output<string>();
     readonly addPlaylistClicked = output<PlaylistType | undefined>();
-
-    get isElectron(): boolean {
-        return this.runtime.isElectron;
-    }
+    /** Text pasted into the first-run welcome field. */
+    readonly pasteSubmitted = output<string>();
 
     readonly allPlaylistsLoaded = this.store.selectSignal(
         selectPlaylistsLoadingFlag
@@ -171,7 +168,8 @@ export class RecentPlaylistsComponent {
     /**
      * Applies a drag in custom order to the whole library: the shown rows
      * trade places among the slots they occupy, and sources a filter hides
-     * keep theirs, so every position stays unique.
+     * keep theirs, so every position stays unique. Only sources whose
+     * position changes are sent, as each one is a storage write.
      */
     drop(event: CdkDragDrop<PlaylistMeta[]>): void {
         const visible = [...this.visiblePlaylists()];
@@ -188,10 +186,13 @@ export class RecentPlaylistsComponent {
         );
         this.store.dispatch(
             PlaylistActions.updatePlaylistPositions({
-                positionUpdates: merged.map((item, index) => ({
-                    id: item._id,
-                    changes: { position: index },
-                })),
+                positionUpdates: merged
+                    .map((item, position) => ({ item, position }))
+                    .filter(({ item, position }) => item.position !== position)
+                    .map(({ item, position }) => ({
+                        id: item._id,
+                        changes: { position },
+                    })),
             })
         );
     }
@@ -217,6 +218,16 @@ export class RecentPlaylistsComponent {
             ]);
             this.playlistClicked.emit(playlist._id);
         }
+    }
+
+    /** Full screen: which live channels of the source are listed. */
+    editChannels(playlist: PlaylistMeta): void {
+        void this.router.navigate([
+            '/workspace',
+            'sources',
+            playlist._id,
+            'channels',
+        ]);
     }
 
     edit(playlist: PlaylistMeta): void {

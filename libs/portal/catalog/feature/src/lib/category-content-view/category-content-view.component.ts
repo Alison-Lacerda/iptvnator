@@ -20,18 +20,19 @@ import { MatIcon } from '@angular/material/icon';
 import { MatMenuModule } from '@angular/material/menu';
 import { MatTooltip } from '@angular/material/tooltip';
 import { ActivatedRoute, Router } from '@angular/router';
-import { StateViewComponent } from '@iptvnator/ui/state';
+import { StandbyViewComponent, StateViewComponent } from '@iptvnator/ui/state';
 import { TranslatePipe } from '@ngx-translate/core';
 import {
     GridListComponent,
     InfiniteScrollDirective,
-} from '@iptvnator/portal/shared/ui';
+} from '@iptvnator/portal/shared/ui/catalog-grid';
 import {
     APP_ICONS,
     MenuItemRadioCheckDirective,
     MenuItemRadioDirective,
 } from '@iptvnator/ui/components';
 import {
+    CatalogGenreKey,
     PortalCatalogFacade,
     PORTAL_CATALOG_DETAIL_COMPONENT,
     PORTAL_CATALOG_FACADE,
@@ -43,6 +44,7 @@ import {
     catalogSortLabels,
 } from './catalog-sort-options';
 
+import { CatalogGenreBarComponent } from './catalog-genre-bar.component';
 import { createCatalogWatchFilter } from './catalog-watch-filter';
 import { createCatalogHideWatched } from './catalog-hide-watched';
 import { createCatalogItemSubtitle } from './catalog-item-subtitle';
@@ -66,6 +68,7 @@ interface CategoryContentItem {
     styleUrls: ['./category-content-view.component.scss'],
     changeDetection: ChangeDetectionStrategy.OnPush,
     imports: [
+        CatalogGenreBarComponent,
         GridListComponent,
         InfiniteScrollDirective,
         MatButtonModule,
@@ -75,6 +78,7 @@ interface CategoryContentItem {
         MenuItemRadioCheckDirective,
         MenuItemRadioDirective,
         NgComponentOutlet,
+        StandbyViewComponent,
         StateViewComponent,
         TranslatePipe,
     ],
@@ -150,6 +154,14 @@ export class CategoryContentViewComponent implements OnInit, OnDestroy {
         this.canFilterByRating() ? (this.catalog.minRating?.() ?? null) : null
     );
     readonly ratingThresholds = [9, 8, 7, 6, 5] as const;
+    readonly genreFacets = computed(() => this.catalog.genreFacets?.() ?? []);
+    readonly selectedGenre = computed(
+        () => this.catalog.genreFilter?.() ?? null
+    );
+    /** One genre is no choice; a selected genre stays visible to clear it. */
+    readonly showGenreBar = computed(
+        () => this.genreFacets().length > 1 || this.selectedGenre() !== null
+    );
     readonly hasRefineControls = computed(
         () =>
             this.canSortContent() ||
@@ -207,6 +219,7 @@ export class CategoryContentViewComponent implements OnInit, OnDestroy {
             this.searchTerm(),
             this.contentSortMode() ?? '',
             String(this.minRating() ?? ''),
+            this.selectedGenre() ?? '',
             this.watchFilter.value() ?? '',
             this.hideWatched.active(),
         ].join('|');
@@ -340,6 +353,10 @@ export class CategoryContentViewComponent implements OnInit, OnDestroy {
 
     setMinRating(value: number | null): void {
         this.catalog.setMinRating?.(value);
+    }
+
+    setGenre(genre: CatalogGenreKey | null): void {
+        this.catalog.setGenreFilter?.(genre);
     }
 
     ngOnInit(): void {

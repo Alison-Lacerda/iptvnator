@@ -101,8 +101,7 @@ describe('WorkspaceCommandPaletteComponent', () => {
         fixture.detectChanges();
     });
 
-    it('creates and applies initial query', () => {
-        expect(component).toBeTruthy();
+    it('applies the initial query', () => {
         expect(component.query()).toBe('search');
     });
 
@@ -125,8 +124,10 @@ describe('WorkspaceCommandPaletteComponent', () => {
     it('filters commands by keywords', () => {
         component.query.set('guide');
 
+        // The enabled content search follows the matches for any phrase.
         expect(component.flatCommands().map((command) => command.id)).toEqual([
             'epg-guide',
+            'playlist-search',
         ]);
     });
 

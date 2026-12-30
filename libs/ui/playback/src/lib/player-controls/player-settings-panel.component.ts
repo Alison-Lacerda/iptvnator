@@ -29,7 +29,9 @@ import {
     SUBTITLE_COLOR_PRESETS,
     SUBTITLE_DELAY_STEP_SECONDS,
     SUBTITLE_SIZE_PRESETS,
+    steppedSubtitleRaise,
     subtitleDelayLabel,
+    subtitleRaiseLabel,
 } from './subtitle-style';
 
 export type PlayerSettingsPanelMode = 'panel' | 'sheet';
@@ -38,7 +40,7 @@ let nextPanelId = 0;
 
 /**
  * The settings surface behind the dock's `tune` button: audio, subtitles
- * (tracks, file loading, delay, size and color), quality, speed and aspect
+ * (tracks, file loading, delay, size, position and color), quality, speed and aspect
  * ratio in one place. Wide players show it as a right-hand panel beside the
  * video, compact players as a bottom sheet. It only renders state and
  * forwards choices to the collaborators the controls component owns.
@@ -99,6 +101,12 @@ export class PlayerSettingsPanelComponent implements OnDestroy {
     readonly subtitleColorPresets = SUBTITLE_COLOR_PRESETS;
     readonly subtitleDelayStep = SUBTITLE_DELAY_STEP_SECONDS;
     readonly subtitleDelayLabel = subtitleDelayLabel;
+    readonly subtitleRaise = computed(
+        () => this.state().subtitleStyle.raisePercent ?? 0
+    );
+    readonly subtitleRaiseLabel = subtitleRaiseLabel;
+    readonly steppedRaise = (direction: 1 | -1): number =>
+        steppedSubtitleRaise(this.state().subtitleStyle, direction);
 
     /** The control that opened the panel, and whether the keyboard did. */
     private readonly opener = document.activeElement;
@@ -116,6 +124,7 @@ export class PlayerSettingsPanelComponent implements OnDestroy {
         // alone (a focused control would capture Space from the shortcuts).
         afterNextRender(() => {
             this.controlsHost = this.host.closest('.player-controls-host');
+            this.controller().commands.discoverSubtitleTracks?.();
             if (this.openedByKeyboard) {
                 this.host.focus({ preventScroll: true });
                 this.focusInside = this.host.contains(document.activeElement);

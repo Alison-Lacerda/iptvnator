@@ -46,7 +46,10 @@ import { EmbeddedMpvPlayerComponent } from '../embedded-mpv-player/embedded-mpv-
 import { FullscreenChannelPanelComponent } from '../fullscreen-channel-panel/fullscreen-channel-panel.component';
 import { HtmlVideoPlayerComponent } from '../html-video-player/html-video-player.component';
 import { PlaybackDiagnosticPanelComponent } from '../playback-diagnostic-panel/playback-diagnostic-panel.component';
-import { PlaybackHistoryConfirmation } from '../playback-history/playback-history-confirmation';
+import {
+    createPlayerHistory,
+    canMinimizePlayer,
+} from './web-player-playback-guards';
 import type { PlayerTimeUpdate } from '../playback-history/player-time-update';
 import {
     type PlayerMediaTitle,
@@ -146,9 +149,12 @@ export class WebPlayerViewComponent implements OnDestroy {
                 streamUrls: [session.streamUrl],
             })
     );
-    private readonly applicationHandoff = new WebPlayerApplicationHandoffCoordinator(
-        inject(ElectronStreamHeadersService), this.recoverySession, inject(WebStreamProxyService)
-    );
+    private readonly applicationHandoff =
+        new WebPlayerApplicationHandoffCoordinator(
+            inject(ElectronStreamHeadersService),
+            this.recoverySession,
+            inject(WebStreamProxyService)
+        );
 
     readonly streamUrl = input.required<string>();
     readonly playbackSessionKey = input.required<string>();
@@ -239,6 +245,7 @@ export class WebPlayerViewComponent implements OnDestroy {
     });
     private readonly sourceSniff = new WebPlayerSourceSniff({
         upstream: this.liveAutoFormat,
+        transportUrl: () => this.channel()?.url,
         sessionKey: this.playbackSessionKey,
         player: this.selectedPlayer,
         intent: this.reloadToken,
@@ -299,17 +306,6 @@ export class WebPlayerViewComponent implements OnDestroy {
     );
     readonly playbackSourceRevisionToken = this.applicationState.sourceRevision;
     readonly playbackApplicationToken = this.applicationState.token;
-    private readonly historyTarget = () => ({
-        sessionKey: this.playbackSessionKey(),
-        streamUrls: [this.streamUrl(), this.playback()?.streamUrl],
-    });
-
-    /** Commits deferred "recently viewed" writes once this stream plays. */
-    private readonly historyConfirmation = new PlaybackHistoryConfirmation({
-        gate: this.historyGate,
-        target: this.historyTarget,
-        sourceRevision: () => this.playbackSourceRevisionToken(),
-    });
     readonly playbackExternallyTransferable = computed(() =>
         isPlaybackExternallyTransferable(this.resolvedPlayback())
     );
@@ -324,7 +320,7 @@ export class WebPlayerViewComponent implements OnDestroy {
         selectedPlayer: this.selectedPlayer,
         reloadToken: this.reloadToken,
         playbackApplicationToken: this.playbackApplicationToken,
-        embeddedSession: () => this.embeddedMpvPlayer()?.session(),
+        embeddedPlayer: this.embeddedMpvPlayer,
         resolvedPlayback: this.resolvedPlayback,
         resolvedIsLive: this.resolvedIsLive,
         playbackExternallyTransferable: this.playbackExternallyTransferable,
@@ -384,11 +380,14 @@ export class WebPlayerViewComponent implements OnDestroy {
         inject(PLAYBACK_ACTIVITY_EVENTS, { optional: true })
     );
 
+    private readonly companion = viewChild<SecondStreamComponent>('companion');
     private readonly playbackEvents = new WebPlayerPlaybackEvents({
         recovery: this.recovery,
         recoverySession: this.recoverySession,
         activity: this.activity,
-        history: this.historyConfirmation,
+        history: createPlayerHistory(this.historyGate, this),
+        canMoveToMiniPlayer: () =>
+            canMinimizePlayer(this, this.embeddedMpvPlayer(), this.companion()),
         owns: this.ownership.owns,
         playback: this.playback,
         resolvedPlayback: this.resolvedPlayback,
@@ -433,6 +432,8 @@ export class WebPlayerViewComponent implements OnDestroy {
     readonly requestRecommendedPlayer =
         this.recoveryActions.requestRecommendedPlayer;
     readonly retryPlayback = this.recoveryActions.retryPlayback;
+
+    readonly startOver = this.recoveryActions.startOver;
 
     readonly retryFailedPlayback = () =>
         this.recovery.retryFailedPlayback(this.embeddedMpvPlayer(), () =>

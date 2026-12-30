@@ -81,13 +81,45 @@ f = await focused();
 const onVideo = /^video/.test(f || '');
 check(onVideo, 'picture reachable with Right: ' + f);
 if (onVideo) {
-    // Left returns to the playing channel. The way back passes through its Favorite button.
+    // Left returns to the playing channel. On this touch-capable shell the
+    // row's Favorite action is in More Actions, not a second inline button.
     const back = await key('ArrowLeft', 1, 300);
     const onPlaying = await page.evaluate(() => !!document.activeElement?.closest('.channel-list-item.active'));
     check(/channel-content/.test(back || '') && onPlaying, 'Left from the live picture returns to the playing channel: ' + back);
+    const row = page.locator('.channel-list-item.active');
+    const toggle = row.locator('.favorite-button[aria-pressed]');
+    const menuButton = row.locator('.context-menu-button[aria-haspopup="menu"]');
+    const menuFavorite = page.getByTestId('channel-toggle-favorite');
+    const focusedMenuFavorite = () => menuFavorite.evaluate((el) => el === document.activeElement);
     await key('ArrowRight', 1, 300);
-    check(await page.evaluate(() => document.activeElement.matches('.channel-list-item.active .favorite-button[aria-pressed]')),
-        'Right from the channel can reach its Favorite button');
+    await expect(menuButton).toBeFocused();
+    const originalFavorite = await toggle.getAttribute('aria-pressed');
+    check(originalFavorite === 'false' || originalFavorite === 'true', 'the playing channel exposes its Favorite state');
+    async function toggleFavoriteWithRemote() {
+        await key('Enter', 1, 300);
+        await expect(menuFavorite).toBeVisible();
+        for (let i = 0; i < 8 && !(await focusedMenuFavorite()); i++) await key('ArrowDown');
+        await expect(menuFavorite).toBeFocused();
+        await key('Enter', 1, 300);
+        await expect(menuFavorite).not.toBeVisible();
+        await expect(menuButton).toBeFocused();
+    }
+    await toggleFavoriteWithRemote();
+    await expect(toggle).toHaveAttribute('aria-pressed', originalFavorite === 'true' ? 'false' : 'true');
+    await toggleFavoriteWithRemote();
+    await expect(toggle).toHaveAttribute('aria-pressed', originalFavorite);
+    check(await toggle.getAttribute('aria-pressed') === originalFavorite &&
+        await menuButton.evaluate((el) => el === document.activeElement),
+        'Right and OK reach the Favorite action in the menu, toggle it, and restore both state and row focus');
+    await key('Enter');
+    await expect(menuFavorite).toBeVisible();
+    for (let i = 0; i < 8 && !(await focusedMenuFavorite()); i++) await key('ArrowDown');
+    await expect(menuFavorite).toBeFocused();
+    await expect(menuFavorite).toBeEnabled();
+    await key('Escape');
+    // Closing the menu also restores D-pad focus without toggling Favorite.
+    await expect(menuFavorite).toHaveCount(0);
+    await expect(menuButton).toBeFocused();
     const again = await key('ArrowRight', 1, 300);
     check(/^video/.test(again || ''), 'Right from the row actions reaches the picture: ' + again);
 }
@@ -96,12 +128,12 @@ if (onVideo) {
     for (let i = 0; i < 3; i++) down.push(((await key('ArrowDown', 1, 300)) || '∅').slice(0, 80));
     console.log('  Down ×3 from the picture:\n    ' + down.join('\n    '));
     check(down.some((d) => /button/.test(d)), 'buttons reachable below the picture');
-    f = await reach(/^video/, ['ArrowRight', 'ArrowUp']);
+    await reach(/^video/, ['ArrowRight', 'ArrowUp']);
     const up = [];
     for (let i = 0; i < 3; i++) up.push(((await key('ArrowUp', 1, 300)) || '∅').slice(0, 80));
     console.log('  Up ×3 from the picture:\n    ' + up.join('\n    '));
     check(up.some((d) => /Copy stream URL|Copy diagnostics|Technical details/i.test(d)), 'the player error overlay actions are reachable');
-    f = await reach(/Copy stream URL/i, ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown']);
+    await reach(/Copy stream URL/i, ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown']);
     await key('Enter');
     await page.waitForTimeout(500);
     await page.screenshot({ path: join(SHOTS, 'longlist-controls.png') });

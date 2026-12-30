@@ -68,7 +68,13 @@ test('keeps cached portal statuses and scroll ownership consistent across all po
                     response.writeHead(503).end('{}');
                     return;
                 }
-            } else {
+            } else if (
+                // Guide previews are asked lazily for the channel cards on
+                // screen (Recently added, Live TV) and can still arrive
+                // after the section changed; they are not catalog loads.
+                action !== 'get_short_epg' &&
+                action !== 'get_simple_data_table'
+            ) {
                 catalogRequests++;
             }
             // Incoming URLs supply query parameters only. Neither an absolute
@@ -84,7 +90,11 @@ test('keeps cached portal statuses and scroll ownership consistent across all po
             };
             if (account && payload.user_info) {
                 payload.user_info.status =
-                    status === 'inactive' ? 'Disabled' : 'Active';
+                    status === 'inactive'
+                        ? 'Disabled'
+                        : status === 'expired'
+                          ? 'Expired'
+                          : 'Active';
                 payload.user_info.exp_date =
                     status === 'expired' ? '1' : '4102444800';
                 payload.user_info.auth = 1;

@@ -1,4 +1,7 @@
-import { verifySourceInstance } from './source-authorization';
+import {
+    rememberLocalCategories,
+    verifySourceInstance,
+} from './source-authorization';
 import { saveBrowserSourceConnection } from './source-browser-settings';
 import {
     computed,
@@ -34,6 +37,7 @@ import { materializeSource } from './source-materializer';
 import { migrateLegacyPlaylistActivity } from './legacy-playlist-activity';
 import { recoverPendingStatelessBackend } from './pending-source-discovery';
 import { SourceCleanupQueue } from './source-cleanup-queue';
+import type { SyncedSource } from './source-inventory-reconciliation';
 import { retireFavoriteSourceContext } from '../favorites-sync/favorites-source-contexts';
 
 @Injectable({ providedIn: 'root' })
@@ -64,6 +68,7 @@ export class SourceSyncService {
     readonly lastSync = signal<number | null>(null);
     readonly errorKey = signal<string | null>(null);
     readonly sourceIds = signal<ReadonlySet<string>>(new Set());
+    readonly capabilities = signal<ReadonlySet<string>>(new Set());
     readonly changes = new Subject<void>();
     private store?: SyncedPlaylistStore;
     private refreshing?: Promise<void>;
@@ -72,10 +77,21 @@ export class SourceSyncService {
     private browserProfile = false;
     private offersBrowserPairing = false;
     private metadataDirty = false;
+    private acceptedSources: readonly SyncedSource[] | null = null;
     private cleanupQueue?: SourceCleanupQueue;
 
     get hasCachedLibrary(): boolean {
         return this.store?.ready ?? false;
+    }
+
+    /**
+     * Sources of the last accepted inventory, without reading their documents.
+     * Null before the first one and while an accepted edit of this window waits
+     * for the next: only the stored rows are current then. The connection never
+     * changes within a page (selecting another server reloads it).
+     */
+    get inventory(): readonly SyncedSource[] | null {
+        return this.metadataDirty ? null : this.acceptedSources;
     }
 
     async initialize(): Promise<void> {
@@ -198,10 +214,13 @@ export class SourceSyncService {
                         }
                     }
                     verifySourceInstance(probe.body, this.connection, epoch);
+                    this.capabilities.set(new Set(probe.body.capabilities));
                     this.offersBrowserPairing =
                         this.browserProfile &&
                         !!pairedBrowserTokenKey(this.connection!) &&
-                        !!probe.body.capabilities?.includes('browser-pairing-v1');
+                        !!probe.body.capabilities?.includes(
+                            'browser-pairing-v1'
+                        );
                     const response = await this.request({
                         operation: 'list',
                         revision: this.store!.pendingSources.size
@@ -209,11 +228,7 @@ export class SourceSyncService {
                             : this.store!.collectionRevision,
                     });
                     if (response.status === 304) {
-                        this.failures = 0;
-                        this.nextPollAt = 0;
-                        this.errorKey.set(null);
-                        this.state.set('connected');
-                        this.lastSync.set(Date.now());
+                        this.markSynchronized(epoch);
                         if (this.metadataDirty) {
                             this.metadataDirty = false;
                             this.changes.next();
@@ -257,11 +272,8 @@ export class SourceSyncService {
                         throw new Error('SOURCE_SYNC.REQUEST_FAILED');
                     this.store!.collectionRevision = inventory.revision;
                     this.store!.ready = true;
-                    this.failures = 0;
-                    this.nextPollAt = 0;
-                    this.errorKey.set(null);
-                    this.state.set('connected');
-                    this.lastSync.set(Date.now());
+                    this.acceptedSources = result.sources;
+                    this.markSynchronized(epoch);
                     this.metadataDirty = false;
                     if (changed || !wasReady) this.changes.next();
                 } catch (error) {
@@ -277,7 +289,9 @@ export class SourceSyncService {
                     this.nextPollAt =
                         Date.now() +
                         Math.min(120000, 15000 * 2 ** this.failures++);
-                    this.reportError(key.startsWith('SOURCE_SYNC.') ? key : null);
+                    this.reportError(
+                        key.startsWith('SOURCE_SYNC.') ? key : null
+                    );
                     if (key === 'SOURCE_SYNC.INSTANCE_CHANGED') {
                         this.notifications.error(key, undefined, {
                             duration: 'sticky',
@@ -289,6 +303,15 @@ export class SourceSyncService {
                 this.refreshing = undefined;
             });
         return this.refreshing;
+    }
+
+    private markSynchronized(epoch: number): void {
+        this.failures = 0;
+        this.nextPollAt = 0;
+        this.errorKey.set(null);
+        rememberLocalCategories(this.connection, this.capabilities(), epoch);
+        this.state.set('connected');
+        this.lastSync.set(Date.now());
     }
 
     private async request(
@@ -351,7 +374,7 @@ export class SourceSyncService {
             if (mutation) {
                 this.notifications.error(key ?? 'SOURCE_SYNC.REQUEST_FAILED');
             }
-            throw new Error(key ?? 'SOURCE_SYNC.OFFLINE');
+            throw new Error(key ?? 'SOURCE_SYNC.OFFLINE', { cause: error });
         }
     }
 

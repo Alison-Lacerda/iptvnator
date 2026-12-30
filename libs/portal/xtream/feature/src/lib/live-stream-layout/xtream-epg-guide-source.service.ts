@@ -6,15 +6,16 @@ import {
     signal,
 } from '@angular/core';
 import { TranslateService } from '@ngx-translate/core';
-import { sortPortalChannelItems } from '@iptvnator/portal/shared/util';
+import { sortByName } from '@iptvnator/shared/interfaces';
 import { XtreamStore } from '@iptvnator/portal/xtream/data-access/store';
 import {
     EpgSourceSettingsService,
-    injectTranslationTick,
     ParentalLockService,
     RuntimeCapabilitiesService,
     SettingsStore,
 } from '@iptvnator/services';
+import { ProviderCatchUpService } from '@iptvnator/services/provider-catch-up';
+import { injectTranslationTick } from '@iptvnator/services/translation-tick';
 import { EpgProgram, foldSearchText } from '@iptvnator/shared/interfaces';
 import { applyChannelNameStrip } from '@iptvnator/shared/m3u-utils';
 import type {
@@ -88,8 +89,8 @@ export class XtreamEpgGuideSourceService implements EpgGuideSource {
     private readonly availableItems = computed(() => {
         const playlist = this.playlist();
         if (!playlist || this.store.selectedContentType() !== 'live') return [];
-        const streams =
-            this.store.liveStreams() as unknown as XtreamLiveChannelItem[];
+        const streams = (this.store.visibleLiveStreams?.() ??
+            this.store.liveStreams()) as unknown as XtreamLiveChannelItem[];
         const categories = new Set(
             this.categories().map((category) =>
                 categoryKey(category.category_id ?? category.id)
@@ -109,7 +110,7 @@ export class XtreamEpgGuideSourceService implements EpgGuideSource {
         });
     });
     private readonly items = computed(() =>
-        sortPortalChannelItems(
+        sortByName(
             this.availableItems(),
             this.navigation.sortMode(),
             channelName
@@ -259,7 +260,7 @@ export class XtreamEpgGuideSourceService implements EpgGuideSource {
         scope: readonly XtreamLiveChannelItem[]
     ) => void;
 
-    readonly catchUp = this.runtime.supportsProviderCatchUp
+    readonly catchUp = inject(ProviderCatchUpService).enabled()
         ? createXtreamGuideCatchUp(
               this.settings.resolvedEpgOffsetMinutes,
               (channel) => this.scopedItem(channel),

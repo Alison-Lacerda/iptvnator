@@ -1,10 +1,10 @@
 import type BetterSqlite3 from 'better-sqlite3';
 import { M3U_SEARCH_INDEX_STATE } from '@iptvnator/shared/database';
-import type { Channel } from '@iptvnator/shared/interfaces';
 import { normalizeSearchMatchText } from './content-search.util';
 import { M3U_PLAYLIST_TYPES } from './m3u-global-search';
 import {
     asStringArray,
+    type IndexedM3uChannel,
     getM3uPayloadChannels,
     parseM3uPlaylistPayload,
 } from './m3u-search-channels';
@@ -27,14 +27,21 @@ export type M3uSearchIndexStep = 'pending' | 'idle';
 
 interface CurrentBuild {
     readonly playlistId: string;
-    readonly channels: readonly Channel[];
-    readonly hiddenGroups: string;
+    readonly channels: readonly IndexedM3uChannel[];
+    readonly hidden: string;
     offset: number;
     nextRowid: number;
 }
 
 const { Building, Ready, Stale } = M3U_SEARCH_INDEX_STATE;
 const TYPES = M3U_PLAYLIST_TYPES.map((type) => `'${type}'`).join(', ');
+
+/** Older derived indices contain only trimmed group titles, not exact IDs.
+ * The hidden_groups column already accepts an object; this is a version
+ * witness for the derived representation, not a user preference mutation. */
+export const M3U_EXACT_GROUP_IDENTITY_READY = `COALESCE(
+    CASE WHEN json_valid(i.hidden_groups) THEN
+        json_extract(i.hidden_groups, '$.exactGroupIdentity') END, 0) = 1`;
 
 export class M3uSearchIndexBuilder {
     private current: CurrentBuild | null = null;
@@ -56,7 +63,7 @@ export class M3uSearchIndexBuilder {
         const row = sqlite
             .prepare(
                 `SELECT playlist_id AS id, first_rowid AS first, last_rowid AS last
-                 FROM m3u_search_index WHERE state != ${Ready} LIMIT 1`
+                 FROM m3u_search_index i WHERE state != ${Ready} OR NOT (${M3U_EXACT_GROUP_IDENTITY_READY}) LIMIT 1`
             )
             .get() as { id: string; first: number; last: number } | undefined;
         if (!row) {
@@ -67,7 +74,7 @@ export class M3uSearchIndexBuilder {
                 sqlite
                     .prepare(
                         `DELETE FROM m3u_search_index
-                         WHERE playlist_id = ? AND state != ${Ready}`
+                         WHERE playlist_id = ?`
                     )
                     .run(row.id);
                 return;
@@ -131,9 +138,11 @@ export class M3uSearchIndexBuilder {
         this.current = {
             playlistId: claimed.id,
             channels: document ? getM3uPayloadChannels(document) : [],
-            hiddenGroups: JSON.stringify(
-                asStringArray(document?.hiddenGroupTitles)
-            ),
+            hidden: JSON.stringify({
+                hiddenGroupTitles: asStringArray(document?.hiddenGroupTitles),
+                channelVisibility: document?.channelVisibility,
+                exactGroupIdentity: 1,
+            }),
             offset: 0,
             nextRowid: claimed.first,
         };
@@ -159,7 +168,7 @@ export class M3uSearchIndexBuilder {
                 )
                 .run(
                     lastRowid,
-                    build.hiddenGroups,
+                    build.hidden,
                     last ? Ready : Building,
                     build.playlistId
                 );

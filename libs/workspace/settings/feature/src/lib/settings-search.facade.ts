@@ -11,7 +11,7 @@ import {
 } from '@angular/core';
 import { toSignal } from '@angular/core/rxjs-interop';
 import { ActivatedRoute } from '@angular/router';
-import { injectTranslationTick } from '@iptvnator/services';
+import { injectTranslationTick } from '@iptvnator/services/translation-tick';
 import { SettingsContextService } from '@iptvnator/workspace/shell/util/settings-context';
 import {
     SettingsRevealRequest,
@@ -22,7 +22,7 @@ import { map } from 'rxjs';
 import { smoothScrollBehavior } from '@iptvnator/ui/motion';
 
 /** How long a revealed row keeps its highlight. */
-export const SETTINGS_REVEAL_HIGHLIGHT_MS = 2400;
+const SETTINGS_REVEAL_HIGHLIGHT_MS = 2400;
 export const SETTINGS_REVEALED_CLASS = 'setting-item--revealed';
 
 export interface SettingsRevealBinding {

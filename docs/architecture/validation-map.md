@@ -52,10 +52,19 @@ does not select the matrix by itself. Master pushes and manual E2E dispatches
 run the cross-platform matrix (the whole suite on Ubuntu, the
 [platform subset](#e2e) on macOS and Windows). Master pushes share one concurrency group
 without cancellation, so during a burst of merges the run in progress finishes
-and only the newest pending commit is tested next; CI (lint, unit) still runs
-for every master commit.
+and only the newest pending commit is tested next. In `ci.yml` every master
+commit gets lint, entry-point typechecks and the byte-budget checks, while
+`Unit Tests and Typechecks` and `Performance journeys` skip to the newest
+commit: they do not start when `master` has moved on by the end of `Fast gates`
+or `Lint` (`tools/packaging/detect-newer-master.sh`), and
+a waiting job is replaced by a newer one. So a skipped or cancelled unit job on
+an older master commit is expected, and a failure on `master` may come from any
+merge since the last commit that ran it. To test one of the skipped commits,
+re-run all jobs of its run: only first attempts are skipped.
 Caller/callee concurrency groups differ so the reusable workflow cannot cancel
 its caller.
+Both workflows set `GIT_HTTP_LOW_SPEED_LIMIT` and `GIT_HTTP_LOW_SPEED_TIME`, so a
+`git fetch` that stalls for 60 seconds fails and `actions/checkout` retries it.
 
 For PR E2E and Electron packaging, `tools/packaging/local-tooling-scope.mjs`
 recognizes only the local preflight and resource-wrapper scripts and their tests.
@@ -86,8 +95,10 @@ images.
 | ---------------------------------- | ----------------------------------- |
 | Angular renderer entry points      | `pnpm run typecheck:web`            |
 | Electron main process entry points | `pnpm run typecheck:backend`        |
-| Spec programs (Jest, perf harness) | `pnpm run typecheck:spec`           |
+| Unit specs and performance harness | `pnpm run typecheck:spec`           |
 | Full unit suite (all projects)     | `pnpm run test:unit:ci`             |
+| Streaming XMLTV parser             | `pnpm nx test shared-epg-parser`      |
+| XMLTV import, maintenance and reads | `pnpm nx test shared-epg-store`       |
 | EPG data access                    | `pnpm nx test epg-data-access`      |
 | Workspace shell utilities          | `pnpm nx test workspace-shell-util` |
 | Shared SQLite schema/connection    | `pnpm nx test database`             |
@@ -96,12 +107,16 @@ images.
 | Shared provider gateway (`/xtream`, `/stalker`, `/parse` semantics) | `pnpm nx test shared-interfaces`, `pnpm nx test m3u-utils`, `pnpm nx test web-backend`, then the TV rows above |
 | Packaging metadata                 | `pnpm nx test packaging`            |
 
+`tv:test` depends on `tv-tests:test` for the shared TV library cases and
+runs the app metadata and packaging specs itself. Nx schedules that dependency
+once when both projects are in a full unit run.
+
 `typecheck:spec` (`tools/typecheck/spec-typecheck.mjs`) runs `tsc --noEmit`
 over every `tsconfig.spec.json` under `apps/`, `libs/` and `tools/`, a few
 programs at a time (`--concurrency=N` or `SPEC_TYPECHECK_CONCURRENCY`; a
 positional argument filters by path), and fails on any diagnostic. ts-jest
-transpiles with `isolatedModules`, and `tsx` and Playwright strip types without
-checking them, so this is the only check that catches a spec or harness file
+transpiles with `isolatedModules`. Vitest, `tsx` and Playwright also run without
+type checking, so this is the only check that catches a spec or harness file
 whose types drifted from the code it exercises. CI runs it in the
 `unit-and-typecheck` job; entry-point `typecheck:ci` runs earlier in `Lint`.
 Conventions the gate relies on:
@@ -118,6 +133,9 @@ Conventions the gate relies on:
   type-checked by `apps/web/tsconfig.spec.json`, the config
   `jest.web-esm.workspace.ts` hands to ts-jest; add a new ESM-tested library's
   spec globs there. `apps/web/src/jest-esm.d.ts` types `jest.unstable_mockModule`.
+- Each Vitest library has its own `tsconfig.spec.json` with `vitest/globals`.
+  Keep these specs out of the web Jest program.
+  `libs/shared/testing/tsconfig.spec.json` checks the runner config and setup.
 - `apps/electron-backend-e2e/tsconfig.spec.json` type-checks the performance
   harness, which `test-performance-harness` (`tsx --test`) and the journeys'
   Playwright runs execute without type checking. Besides `module` and
@@ -183,12 +201,12 @@ Three ratchets run in the CI checks job next to the style guards:
   (the update never raises one), so the room it freed cannot be reused. A
   function that cannot be split takes
   `eslint-disable-next-line complexity -- <why>`.
-- `pnpm run code:unused:validate` runs knip (`knip.json`, entry points listed
-  explicitly because knip's Nx plugin cannot read command-array targets). An
-  unused file fails; unused exports, types and enum members that predate the
-  guard are listed in `tools/knip/unused-code-baseline.json` and only go down:
-  a fixed entry fails until `pnpm run code:unused:update` drops it. A file loaded by path rather than imported
-  goes into `entry` in `knip.json`.
+- `pnpm run code:unused:validate` runs Knip with explicit entry points because
+  its Nx plugin cannot read command-array targets. The baseline in
+  `tools/knip/unused-code-baseline.json` is empty. Unused files, exports,
+  exported types, enum members and duplicate exports all fail the check.
+  List files loaded by path in `entry` in `knip.json` and explain how they
+  are loaded. This check does not cover unused dependencies.
 - `pnpm run code:console:validate` holds production code to `no-console`
   (`tools/eslint/check-console-usage.mjs`, scope in
   `tools/eslint/console-usage-config.mjs`). New code logs through
@@ -209,11 +227,20 @@ Tier A entry has no test target. CI runs Tier A with coverage (uploaded to
 Codecov) and each Tier B/C project's `validationCommand` (falling back to
 `nx test`) without coverage; projects with an `e2e` target are skipped there
 because the E2E workflow already runs them on every PR that touches app code.
+Consecutive plain `pnpm nx test <project>` commands in Tier B/C share one
+`nx run-many` invocation with two slots. Custom commands run in policy order
+and separate the batches. An explicit missing target still fails on its own.
 Coverage commands resolve the Nx project graph once per invocation so inferred
 Jest targets remain classified even when `project.json` has no explicit `test`.
 Project-local Jest configs and the existing workspace-root Angular ESM
 config keep separate source-glob roots, with coverage reports written to the
 same workspace output paths and JUnit classnames relative to the repository.
+Tier A detects [Vitest projects](nx-workspace-boundaries.md) through
+`vitest` in the test target's `metadata.technologies`. For example,
+`pnpm run coverage:unit:ci --projects=components,ui-playback --max-workers=2`
+runs both with Istanbul and the built-in JUnit reporter. The same production
+TypeScript inventory check applies. Istanbul instruments scripts, so the Jest
+transform's one-line HTML template entries do not appear in these reports.
 Migrated Jest commands keep the workspace working directory for subprocess and
 file-based test contracts, independently of the Jest config's root directory.
 Docs-only changes (Markdown, `docs/`, `.plans/`, `.codex/`, `.claude/`) and
@@ -222,10 +249,20 @@ Docs-only changes (Markdown, `docs/`, `.plans/`, `.codex/`, `.claude/`) and
 which is intentional: they cannot affect app
 behavior.
 
-Tier A coverage is fail-closed. `coverage:unit:ci` relays Jest output but exits
+The primary unit job always runs the coverage tooling and policy checks,
+`node --test tools/coverage/coverage-lanes.test.mjs` and
+`node --test tools/testing/electron/*.test.mjs` before deciding whether to
+run Tier A. A failure in any command stops that job. For a full run, CI
+[partitions Tier A by project](../../tools/coverage/coverage-lanes.md) between
+two Ubuntu jobs. The required **Unit Tests and Typechecks** job verifies both
+uploads, merges their complete reports and checks both job results. A later
+Tier B/C failure leaves the completed Tier A results available for diagnosis
+and still fails the required check.
+
+Tier A coverage is fail-closed. `coverage:unit:ci` relays test output but exits
 nonzero on a `Failed to collect coverage` marker, a missing or invalid project
 report, or a runtime-owning production TypeScript file absent from that report.
-It runs projects a few at a time, largest first, with a bounded Jest worker
+It runs projects a few at a time, largest first, with a bounded worker
 count per project (defaults: `min(3, cores - 1)` in flight and
 `ceil(cores / concurrency)` workers each; override with `--concurrency=N`,
 `--max-workers=N` or `TIER_A_CONCURRENCY` / `TIER_A_MAX_WORKERS`). Two cores
@@ -285,7 +322,7 @@ release/packaging/skills/performance tooling, and a `package.json` edit
 confined to non-`coverage:*` scripts). Anything else, including files no Nx
 project owns such as `jest.preset.js` or `tsconfig.base.json`, and every
 `{workspaceRoot}` input a Tier A test target declares, runs the full suite;
-master pushes always run it. `nx affected` is deliberately not used for this
+a unit job on `master` always runs it. `nx affected` is deliberately not used for this
 decision because a change to an unowned file affects no project. A node test
 parses every Tier A source for string literals that point at repository files
 outside the owning project (`tier-a-external-references.mjs`) and fails if the
@@ -343,13 +380,16 @@ The merged report is written to `coverage/merged/` as HTML, LCOV, Cobertura,
 and JSON summary output. CI uploads the merged Tier A report to Codecov with the
 `unit` flag and keeps the HTML report as a GitHub artifact.
 
-Each Tier A Jest run also writes `coverage/<projectRoot>/junit.xml` through
-`jest-junit`, with file paths as test class names for Codecov Test Analytics.
+Each Tier A run writes `coverage/<projectRoot>/junit.xml` through `jest-junit`
+or Vitest's JUnit reporter. Both use repository-relative file paths as test
+class names for Codecov Test Analytics.
 The report lives inside the test target's coverage output so Nx cache restores
 include it, and concurrent projects cannot overwrite one another's results.
-CI uploads available JUnit reports with `codecov-action@v7` and
-`report_type: test_results`, including after test failures, and keeps them in
-the `unit-coverage` artifact. Cancelled runs and runs without reports skip the
+Each unit job uploads its available JUnit reports to Codecov with
+`report_type: test_results` and keeps them for 14 days in `unit-tests-primary`
+or `unit-tests-auxiliary`, even if the other job fails. The combined
+`unit-coverage` artifact also includes the reports when both uploads are
+available. Cancelled runs and runs without reports skip the
 test-results upload. Upload errors are non-blocking for this analytics step;
 test failures and the existing coverage upload remain blocking. Analytics
 covers executed Tier A tests only: projects skipped after the first failure
@@ -369,6 +409,12 @@ failure to preserve diagnostic reports. Fork pull requests use Codecov's
 tokenless fork uploads without access to the repository secret. Dependabot
 pull requests also lack Actions secrets, so their uploads use a
 `dependabot:`-prefixed Codecov branch for tokenless authentication.
+
+Master commits whose unit job was skipped or is still queued have no coverage
+report, and Codecov passes `codecov/project` when the base has none. Before the
+upload, `tools/coverage/pick-codecov-base.mjs` therefore names the newest master
+commit under the branch that has a report as the PR's base. Forks and Dependabot
+have no token for this and can still pass without a comparison.
 
 Keep Codecov's default branch set to `master`. The README's Shields badge also
 selects `master` explicitly in its URL path (`/iptvnator/master`); a
@@ -397,6 +443,14 @@ packaged suites use their existing window behavior.
 The Windows hosted server job runs the dedicated Electron target. It checks
 that the server's instance ID matches the one in its dedicated SQLite database
 after restarting the desktop with an active source profile.
+
+For pull requests targeting upstream master, four Linux Electron jobs each
+run two isolated groups. The [source-sync job](../../tools/coverage/source-sync-pair-qualification.md)
+also runs two groups, sharing a frontend server and using independent mock
+servers and data directories. CI checks the combined test identities against
+ordinary Playwright discovery. A paired run shares a budget of three final
+failures across both processes. For a partially rerun Electron matrix with
+mixed attempt IDs, rerun the full workflow to obtain a consistent report.
 
 PR E2E commands set Playwright `--max-failures=3` for each invocation,
 including Web/Electron shards, source-sync, hosted-server and PWA-update checks.
@@ -476,9 +530,13 @@ checks for `xvfb-run` and missing shared libraries before starting Playwright.
 
 CI runs the Electron suite as Playwright shards (`--shard=<n>/<total>`, split
 by spec file because the suite is sequential). Ubuntu always runs the whole
-suite in three shards.
+suite in four shards. Playwright splits them by test count, not by time, so the
+Linux step sets `PWTEST_SHARD_WEIGHTS` to give the shard with the slowest specs
+fewer tests. The variable is undocumented: without it the shards return to equal
+shares and still run every test. The comment on the step in `e2e-tests.yaml`
+explains how to refit the weights; their number must equal the shard count.
 On pull requests that do not carry the `cross-platform-e2e` label, CI runs only
-the three Ubuntu shards
+the four Ubuntu shards
 and summarizes Ubuntu; labeled PRs, `master` pushes, and default manual
 dispatches add macOS and Windows and summarize all three operating systems.
 There, macOS and Windows run the **platform subset** in one shard each:
@@ -586,7 +644,7 @@ pnpm nx test performance-tools
 pnpm run perf:journeys              # J1 launch, J2 open-source and J3 playback journeys, one dist/performance/journeys/<timestamp>/summary.json
 pnpm nx run electron-backend-e2e:journeys-large-library   # J1 on the large-library profile (launch-large); skipped by perf:journeys unless IPTVNATOR_JOURNEY_LARGE_LIBRARY=1
 pnpm nx run electron-backend-e2e:journeys-search-large    # J4 on the large-library profile (search-large); skipped by perf:journeys unless IPTVNATOR_JOURNEY_SEARCH_LARGE=1
-pnpm nx run electron-backend-e2e:journeys-open-source-large # J2 on the large-library profile (open-source-large); skipped by perf:journeys unless IPTVNATOR_JOURNEY_OPEN_SOURCE_LARGE=1
+pnpm nx run electron-backend-e2e:journeys-open-source-large # J2 on the large-library profile (open-source-large); skipped by perf:journeys unless IPTVNATOR_JOURNEY_OPEN_SOURCE_LARGE=1; IPTVNATOR_JOURNEY_ACCOUNT_CHECK_DELAY_MS=<ms> adds portal latency to the account check
 pnpm run check:local -- pnpm nx run electron-backend-e2e:journeys-m3u-favorites # opt-in M3U add/remove baseline; 1k/10k/50k/100k; not default CI
 pnpm nx run electron-backend-e2e:large-library-profile    # build or find that profile (cached by content hash under node_modules/.cache)
 pnpm run perf:compositing           # tile memory and composited layers per route, dist/performance/compositing/<timestamp>/summary.json

@@ -77,6 +77,8 @@ class MockWorkspaceShellHeaderComponent {
     readonly isFavoriteFolderDrawer = input(false);
     readonly contextDrawerToggleAriaKey = input('');
     readonly contextDrawerTooltipKey = input('');
+    readonly catalogSync = input<unknown>(null);
+    readonly catalogSyncActionRequested = output<void>();
     readonly headerSidebarToggle = input<unknown>(null);
     readonly parentalLockState = input<'off' | 'locked' | 'unlocked'>('off');
     readonly backRequested = output<void>();
@@ -107,6 +109,8 @@ class MockWorkspaceShellContextSidebarComponent {
     readonly context = input<WorkspacePortalContext | null>(null);
     readonly section = input<string | null>(null);
     readonly hasPlaylists = input(false);
+    readonly panelLabel = input('');
+    readonly frozen = input(false);
 }
 
 @Component({
@@ -146,7 +150,9 @@ class MockPlaylistDropZoneDirective {
     changeDetection: ChangeDetectionStrategy.Eager,
     standalone: true,
 })
-class MockWorkspaceShellImportOverlayComponent {}
+class MockWorkspaceShellImportOverlayComponent {
+    readonly contained = input(false);
+}
 
 class MockWorkspaceKeyboardShortcutsService {
     openShortcutsDialog = jest.fn();
@@ -189,6 +195,7 @@ class MockWorkspaceShellFacade {
     readonly parentalLockState = signal<'off' | 'locked' | 'unlocked'>('off');
     toggleParentalLock = jest.fn();
     readonly showContextPanel = signal(true);
+    readonly isContextPanelFrozen = signal(false);
     readonly hasContextPanelContent = signal(true);
     readonly contextDrawerLabelKeys = signal({
         aria: 'WORKSPACE.SHELL.CONTEXT_DRAWER_SETTINGS_TOGGLE',
@@ -199,6 +206,8 @@ class MockWorkspaceShellFacade {
     readonly showExternalPlaybackBar = signal(true);
     readonly externalPlaybackSession = signal({ id: 'session-1' });
     readonly showXtreamImportOverlay = signal(false);
+    readonly catalogSyncView = signal<unknown>(null);
+    runCatalogSyncAction = jest.fn();
     readonly xtreamImportCount = signal(0);
     readonly xtreamItemsToImport = signal(0);
     readonly xtreamActiveImportCount = signal(0);
@@ -428,9 +437,11 @@ describe('WorkspaceShellComponent', () => {
         fixture.detectChanges();
         await deferredBlocksRendered(fixture);
 
+        // An import or refresh covers only the content pane, so the rail
+        // and header stay usable.
         expect(
             fixture.nativeElement.querySelector(
-                'app-workspace-shell-import-overlay'
+                '.workspace-content-frame app-workspace-shell-import-overlay'
             )
         ).not.toBeNull();
     });
@@ -609,10 +620,7 @@ describe('WorkspaceShellComponent', () => {
         jest.useRealTimers();
     });
 
-    it('opens and closes the context drawer via the toggle, backdrop and Escape', async () => {
-        jest.useFakeTimers();
-        const facade = new MockWorkspaceShellFacade();
-
+    async function createDrawerFixture(facade: MockWorkspaceShellFacade) {
         await TestBed.configureTestingModule({
             imports: [WorkspaceShellComponent],
             providers: [
@@ -672,7 +680,51 @@ describe('WorkspaceShellComponent', () => {
             })
             .compileComponents();
 
-        const fixture = TestBed.createComponent(WorkspaceShellComponent);
+        return TestBed.createComponent(WorkspaceShellComponent);
+    }
+
+    it('hands off the main landmark and lost focus between handheld settings pages without interrupting search', async () => {
+        const fixture = await createDrawerFixture(
+            new MockWorkspaceShellFacade()
+        );
+        const drawer = fixture.componentInstance.contextDrawer;
+        const index = signal(true);
+        jest.spyOn(drawer, 'handheldSettings').mockReturnValue(true);
+        jest.spyOn(drawer, 'settingsIndexOpen').mockImplementation(index);
+        fixture.detectChanges();
+        const root: HTMLElement = fixture.nativeElement;
+        const menu = root.querySelector<HTMLElement>(
+            '.handheld-settings-menu'
+        )!;
+        const content = root.querySelector('main')!;
+        expect(menu.getAttribute('role')).toBe('main');
+        expect(content.hasAttribute('inert')).toBe(true);
+
+        menu.focus();
+        index.set(false);
+        fixture.detectChanges();
+        await fixture.whenStable();
+        expect(menu.hasAttribute('role')).toBe(false);
+        expect(content.hasAttribute('inert')).toBe(false);
+        expect(document.activeElement).toBe(content);
+
+        index.set(true);
+        fixture.detectChanges();
+        await fixture.whenStable();
+        expect(document.activeElement).toBe(menu);
+        const search = document.createElement('input');
+        root.querySelector('app-workspace-shell-header')!.append(search);
+        search.focus();
+        index.set(false);
+        fixture.detectChanges();
+        await fixture.whenStable();
+        expect(document.activeElement).toBe(search);
+    });
+
+    it('opens and closes the context drawer via the toggle, backdrop and Escape', async () => {
+        jest.useFakeTimers();
+        const facade = new MockWorkspaceShellFacade();
+        const fixture = await createDrawerFixture(facade);
         fixture.detectChanges();
         // Fake timers are on, so `whenStable()` would wait for ever: step
         // the deferred sidebar block in by hand.

@@ -6,6 +6,7 @@ import {
     inject,
     input,
     output,
+    signal,
 } from '@angular/core';
 import { MatIconModule } from '@angular/material/icon';
 import { MatTooltipModule } from '@angular/material/tooltip';
@@ -74,6 +75,12 @@ export class EpgGuideRowComponent {
         return this.source?.channelLogo
             ? this.source.channelLogo(channel)
             : channel.logoUrl;
+    });
+    /** URL that did not load; another URL on the same row gets its own try. */
+    protected readonly failedLogo = signal<string | null>(null);
+    protected readonly visibleLogo = computed(() => {
+        const logo = this.logoUrl();
+        return logo === this.failedLogo() ? null : logo;
     });
 
     /** Single click on the channel cell or the on-now card. */
@@ -155,6 +162,35 @@ export class EpgGuideRowComponent {
     commitGesture(): void {
         this.channelCommitted.emit(this.gestureStartedOnActive);
         this.gestureStartedOnActive = false;
+    }
+
+    /**
+     * Space does what Enter does on the grid. Each host runs Enter through its
+     * own keyboard controller, so Space is handed over as that key, with the
+     * same modifiers: left to the button it would click (Shift+Space too),
+     * and the two keys would act differently.
+     */
+    onCardKeydown(event: KeyboardEvent): void {
+        if (event.key !== ' ') return;
+        event.preventDefault();
+        event.stopPropagation();
+        (event.currentTarget as HTMLElement).dispatchEvent(
+            new KeyboardEvent('keydown', {
+                key: 'Enter',
+                shiftKey: event.shiftKey,
+                ctrlKey: event.ctrlKey,
+                altKey: event.altKey,
+                metaKey: event.metaKey,
+                repeat: event.repeat,
+                bubbles: true,
+                cancelable: true,
+            })
+        );
+    }
+
+    /** Firefox clicks a button on Space's keyup unless it is prevented too. */
+    onCardKeyup(event: KeyboardEvent): void {
+        if (event.key === ' ') event.preventDefault();
     }
 
     private activateGesture(event: MouseEvent): void {

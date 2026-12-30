@@ -54,9 +54,19 @@ its own directory. Package validation therefore reads the helper's PE import
 table and requires the exact referenced MPV DLL beside
 `iptvnator_mpv_helper.exe`, not only under `native/lib/`.
 
-On Linux, `embedded_mpv.node` must not link directly to `libmpv` or load libmpv in-process. Electron loads its own `libffmpeg` and Chromium graphics stack; in-process libmpv can resolve FFmpeg/GL symbols against incompatible Electron symbols, while isolated dynamic-loader namespaces introduce thread/runtime ownership problems. The Linux addon therefore owns only the X11 child-window embedding, process lifecycle, and a private MPV JSON IPC socket. It starts `mpv --wid=<window> --input-ipc-server=<socket>`, polls `time-pos`, `duration`, `volume`, and `pause`, and forwards pause/seek/volume/audio-track commands through that socket. The Linux MPV JSON IPC polling runs on an addon-owned background thread; `getSessionSnapshot()` returns the last cached snapshot and must not perform socket round trips on Electron's main thread. Linux MPV process teardown sends `SIGTERM` on the caller path, then waits and escalates to `SIGKILL` on a detached cleanup thread. A healthy Linux build lists X11/Xext as addon dependencies, but `ldd apps/electron-backend/native/build/Release/embedded_mpv.node` must not list `libmpv`. Runtime support also requires an `mpv` executable on `PATH`.
+On Linux, `embedded_mpv.node` must not link directly to `libmpv` or load libmpv in-process. Electron loads its own `libffmpeg` and Chromium graphics stack; in-process libmpv can resolve FFmpeg/GL symbols against incompatible Electron symbols, while isolated dynamic-loader namespaces introduce thread/runtime ownership problems. The Linux addon therefore owns only the X11 child-window embedding, process lifecycle, and a private MPV JSON IPC socket. It starts `mpv --wid=<window> --input-ipc-server=<socket>`, polls `time-pos`, `duration`, `volume`, and `pause`, and forwards pause, seek, volume, audio and subtitle track commands through that socket. The Linux MPV JSON IPC polling runs on an addon-owned background thread; `getSessionSnapshot()` returns the last cached snapshot and must not perform socket round trips on Electron's main thread. Linux MPV process teardown sends `SIGTERM` on the caller path, then waits and escalates to `SIGKILL` on a detached cleanup thread. A healthy Linux build lists X11/Xext as addon dependencies, but `ldd apps/electron-backend/native/build/Release/embedded_mpv.node` must not list `libmpv`. Runtime support also requires an `mpv` executable on `PATH`.
 
 Linux native Wayland embedding is not implemented. When Electron is started on Xwayland, the Linux backend also starts the child MPV process with `WAYLAND_DISPLAY` removed, `XDG_SESSION_TYPE=x11`, `--vo=gpu,x11`, and `--gpu-context=x11egl`. This prevents MPV from choosing a Wayland VO in a Wayland desktop session, which would ignore the X11 `--wid` target and open a separate top-level MPV window.
+
+On macOS the native-view `NSOpenGLView` surface carries no colour space, so
+the window server shows its values in the display's own gamut. BT.709 video
+then looks oversaturated on a wide-gamut (P3) screen. When the host window's
+screen can represent P3, the addon sets mpv's `target-prim=display-p3` before
+the session options, so a user `target-prim` line still wins. The screen is
+read once per session; a window moved to a screen with another gamut gets the
+right colours with its next stream. `target-trc` stays automatic: forcing
+`srgb` darkens shadows. Frame-copy is not affected, its canvas is colour
+managed by Chromium.
 
 ## Linux Support Matrix
 
@@ -121,7 +131,10 @@ package-manager `lib/**` and `usr/lib/**` runtime trees onto that same payload
 root, so the post-target verifier excludes exactly those two target-provided
 trees while continuing to scan every other directory recursively. Electron
 libraries are still required to be regular files and free of libmpv linkage;
-Snap runtime symlinks are outside that ownership boundary.
+Snap runtime symlinks are outside that ownership boundary. The static AppImage
+toolset adds its libraries and their SONAME links to `usr/lib`. That directory
+stays in the scan: a link is accepted only when it points to a regular shared
+library in the same directory, which is then inspected itself.
 
 ARM Linux packages remain marker-only. They never borrow x64 native artifacts,
 even when build environment variables claim a matching staged architecture.
@@ -223,11 +236,20 @@ When `embedded-mpv` is the saved player, the settings store schedules an idle `p
 For the native-view engine, the MPV video surface is a platform view/window,
 not a normal DOM element. Do not place critical Angular overlays on top of that
 video viewport and expect CSS `z-index` to win. Native-view controls use a
-compositor-safe dock below the viewport instead of a true overlay.
+compositor-safe dock at the bottom edge that the video never covers while the
+controls are shown.
 
-The native-view dock has a stable reserved height while embedded controls are
-enabled. Controls fade in and out inside that fixed dock, so normal show/hide
-behavior does not resize the native MPV viewport or make the video jump. Volume
+On macOS (`controlsOverlay` capability) the video fills the whole player. The
+mpv view sits in a clip view; while the controls are shown, `controlsInset` in
+the bounds shortens only the clip view, which uncovers the DOM dock under it.
+The mpv view keeps its full size, so the picture never moves or rescales.
+Subtitles are raised by the covered share of the height (on top of the user's
+own position) while the dock is up. The dock is opaque: a translucent one
+would show the black page, not the video.
+
+Engines without that capability (Windows and Linux native-view, older macOS
+addons) reserve the dock height permanently. Controls fade in and out inside
+that fixed dock, so show/hide does not resize the native MPV viewport. Volume
 and audio-track panels replace the default transport controls inside the same
 dock and provide a back button to return to the default controls. Popovers and
 menus must stay inside that dock unless the native layering strategy changes.
@@ -236,10 +258,31 @@ through to Chromium and can reveal Angular controls even when the pointer moves
 quickly across the video area. None of these compositor restrictions applies to
 the frame-copy canvas.
 
-## Frame-Copy Engine (Experimental, Apple Silicon, Linux and Windows)
+## Frame-Copy Engine (Default On Apple Silicon, Linux x64 and Windows)
 
+Frame-copy is the default Embedded MPV engine wherever its runtime is usable
+(owner decision 2026-12-19); native-view remains as the fallback and as the
+`Settings > Playback > Embedded MPV: compatibility mode` choice. The app
+starts with frame-copy only while Embedded MPV is the saved player: the
+renderer reports that player to the main process on load and on every change
+(`settings-store.player-mirror.ts` → `EMBEDDED_MPV_SELECTED` in the config store; the load-time report is skipped when the preload's `embeddedMpvSelectedAtLaunch` already matches, so it adds no launch IPC), because
+the engine relaxes the window sandbox and other users should not pay for it.
+A first switch to Embedded MPV therefore runs native-view until the app is
+restarted (Settings shows the restart notice). Where native-view cannot run
+at all (Linux on native Wayland or without a system `mpv`) support reports
+`supported: false` with `frameCopyAvailable: true`; Settings still offers the
+player there (`SettingsEmbeddedMpvFacade.selectable`), because saving it is
+what makes the next launch start with frame-copy, and it does not play until
+that restart, and an install that already
+used Embedded MPV with native-view gets frame-copy from its second launch
+after updating. An install that had the earlier frame-copy opt-in on
+(`EMBEDDED_MPV_FRAME_COPY: true`) keeps frame-copy on that first launch too:
+until the renderer has reported a player, `main.ts` takes the opt-in as the
+answer (`isEmbeddedMpvSelectedAtLaunch`).
 `IPTVNATOR_ENABLE_EMBEDDED_MPV_FRAME_COPY=1` (on top of the regular
-embedded MPV experiment flag) switches macOS/arm64, Linux and Windows to a
+embedded MPV experiment flag; `main.ts` sets it by default in packaged apps
+under the conditions above)
+switches macOS/arm64, Linux and Windows to a
 second rendering engine that replaces the native-view compositing entirely
 (gate: `isFrameCopyPlatformSupported()` in
 `embedded-mpv-frame-copy-platform.util.ts`; the adapter imports it directly,
@@ -300,13 +343,20 @@ module's `isFrameCopyRuntimeUsable()` / `getFrameCopyRuntimeAvailability()`):
   fallback), and the component's fullscreen listener still requests bounds
   sync.
 
-Enabling it: the `Settings > Playback > Embedded MPV: frame-copy engine`
-checkbox (shown when support reports `frameCopyAvailable` or the option is
-already enabled, so it stays visible for turning off) persists to
-the main-process config store (`electron-conf`), which `main.ts` reads before
-creating the window and translates into the env flag; an explicitly set env
-var (including `0`) wins over the stored preference, but cannot bypass the
-platform/runtime safety gate. Frame-copy can relax the window sandbox only
+Engine choice: `main.ts` sets the env flag before creating the window unless
+the user turned on `Settings > Playback > Embedded MPV: compatibility mode`
+(`Settings.embeddedMpvNativeView`, shown when support reports
+`frameCopyAvailable` or the mode is already on, so it stays visible for
+turning off). The toggle persists to the main-process config store
+(`electron-conf`, key `EMBEDDED_MPV_NATIVE_VIEW`); a change applies on the
+next launch. The earlier opt-in key `EMBEDDED_MPV_FRAME_COPY` no longer decides the
+engine: nearly every install stored an explicit `false` there without the user
+choosing it, so honoring it would have kept existing users on native-view. Only
+a stored `true` is read, once, as described above.
+An explicitly set env var (including `0`) wins over the stored preference,
+but cannot bypass the platform/runtime safety gate, except that `1` opens it on
+Intel Macs. The runtime decision runs at launch only while Embedded MPV is the saved player, so Linux
+x64 pays the bounded helper probe at startup only then. Frame-copy can relax the window sandbox only
 when embedded MPV itself is enabled for the current run (packaged app or the
 regular development experiment flag) and one process-wide capability decision
 has succeeded. On Linux x64 that decision validates the profile manifest,
@@ -352,7 +402,7 @@ put the validated packaged `native/lib` first. AppImage and Flatpak resolve the
 declared external graphics/audio interfaces through their normal host or
 sandbox loader.
 For the exact `com.fourgray.iptvnator` Flatpak payload under `/app`, the helper
-reconstructs Freedesktop Platform 24.08's immutable
+reconstructs Freedesktop Platform 26.08's immutable
 `__EGL_EXTERNAL_PLATFORM_CONFIG_DIRS` value:
 `/etc/egl/egl_external_platform.d:/usr/lib/x86_64-linux-gnu/GL/egl/egl_external_platform.d:/usr/share/egl/egl_external_platform.d`.
 All ambient EGL/GBM/GL/VA/Vulkan path overrides remain removed. Freedesktop's
@@ -360,6 +410,16 @@ GL extension `add-ld-path` is supplied through the sandbox loader cache, so no
 ambient `LD_LIBRARY_PATH` is needed. Flatpak CI runs the application-level
 `--embedded-mpv-runtime-probe`; direct helper execution is only a package
 layout check and cannot substitute for the real gate.
+
+The same Flatpak helper environment defaults `OPENSSL_CONF` to an empty
+string so bundled OpenSSL uses its built-in defaults. Freedesktop 24.08 and
+26.08 configure a PKCS#11 engine in `/etc/ssl/openssl.cnf`. The pinned
+`no-engine` build fails TLS initialization with that configuration (#2413).
+Explicit OpenSSL configuration and certificate trust paths are preserved.
+The idle probe never opens a stream. To verify this path, play a local HTTPS
+HLS fixture in the packaged app with certificate verification enabled and
+its test CA trusted, then confirm that removing that trust rejects playback.
+
 The installed-Snap smoke enables `IPTVNATOR_TRACE_PLAYER=1`,
 `EGL_LOG_LEVEL=debug`, and `LIBGL_DEBUG=verbose`, so GLVND/Mesa loader failures
 remain observable through the bounded stderr record while the same hostile
@@ -389,7 +449,8 @@ directories. This prevents ambient shell configuration from replacing the
 probe or its `dirname` lookup before the helper executes.
 
 The Snap is `base: core22` with strict confinement. It keeps Electron Builder's
-default plugs and adds an auto-connected private `shared-memory` plug plus the
+default plugs and adds `screen-inhibit-control` for video playback,
+an auto-connected private `shared-memory` plug and the
 `graphics-core22` content plug targeting a real empty mode-0755
 `$SNAP/graphics`, with `mesa-core22` as default provider. `mesa-core22`
 supplies the shared
@@ -479,6 +540,24 @@ rule is tested against the real `computeRenderSizeLocked` source in
 `IPTVNATOR_EMBEDDED_MPV_AUDIO_DELAY=<seconds>` passes through to mpv's
 `audio-delay` for lip-sync tuning until a calibration flow exists.
 
+Publish timing: `mpv_render_context_render()` blocks until the frame's
+display time, and the PBO readback of a frame is mapped one step later. The
+render loop therefore publishes the previous readback before it enters the
+next render call, and after a 2 ms settle time when no further frame is
+announced. Publishing after the render call instead puts every frame into the
+ring one frame interval late (40 ms at 25 fps), which shows as video trailing
+the audio. `IPTVNATOR_EMBEDDED_MPV_FRAME_COPY_DEFERRED_PUBLISH=1` spawns the
+helper with `--deferred-publish` and restores that earlier timing; it is the
+kill switch for this change and is registered in
+`tools/kill-switches/kill-switches.json`. Measured with the helper alone on Linux with a software GL
+renderer, time from the end of the render call to the frame in the ring:
+1080p at 25 fps 41.6 ms before and 17.5 ms after, 720p at 50 fps 20.8 ms
+before and 8.1 ms after; the remainder is the software readback itself.
+
+The helper also observes `hwdec-current`, writes each change to stderr and
+reports it as `streamStats.hardwareDecoder` (`no` means software decoding).
+The stream-info popover shows it as the "Decoder" row.
+
 Lifecycle safety: `EmbeddedMpvNativeService` watches the main window for
 `render-process-gone`, `did-navigate` (full reloads) and `destroyed` (window
 closed) and disposes every session — Angular teardown never runs on a
@@ -504,15 +583,25 @@ artifacts and contain only the unavailable marker.
 
 Trade-offs and constraints:
 
-- The frame-copy experiment flag can relax the BrowserWindow sandbox only
+- The frame-copy flag can relax the BrowserWindow sandbox only
   while the base embedded-MPV feature is enabled (preload must
   `require` the reader addon); `contextIsolation` and
-  `nodeIntegration:false` stay on. The sandbox story must be revisited
-  before this engine can become a default — candidates: utilityProcess +
-  MessagePort (costs one extra copy + GC churn since Electron ports clone
-  ArrayBuffers) or a WebCodecs-based path.
-- Scope: on macOS Apple Silicon only by owner decision (2026-07-10);
-  Intel Macs keep the native-view engine. Official Linux frame-copy is x64 —
+  `nodeIntegration:false` stay on. As the default engine this applies to
+  packaged desktop windows with a usable frame-copy runtime only while
+  Embedded MPV is the saved player; every other player and compatibility
+  mode keep the sandbox (owner decision 2026-12-19). The relaxed window
+  also hosts third-party content (trailer iframes, remote images), which is
+  why Embedded MPV is not the default player yet. Candidates for keeping the
+  sandbox with frame-copy:
+  utilityProcess + MessagePort (costs one extra copy + GC churn since
+  Electron ports clone ArrayBuffers) or a WebCodecs-based path.
+- Scope: on macOS the default is Apple Silicon only by owner decision
+  (2026-07-10); Intel Macs keep the native-view engine. The x64 package ships
+  the helper and frame reader too, and an Intel Mac uses them only when the app
+  is started with `IPTVNATOR_ENABLE_EMBEDDED_MPV_FRAME_COPY=1`. That switch is
+  for testers: the engine has not been tried on real Intel or AMD GPUs, and the
+  GitHub Intel runner has no OpenGL, so CI cannot play through it. Official
+  Linux frame-copy is x64 —
   headless EGL, works under native Wayland since nothing embeds into a
   window; local system builds need `libmpv-dev`, `libegl-dev`, `libgl-dev`,
   and `libgbm-dev`. Development runtime validation accepts frame-reader modes
@@ -669,6 +758,15 @@ frame-copy engine gate. Synthetic Electron coverage is in
 `two-stream-mpv.e2e.ts`, `two-stream-mpv-vod.e2e.ts`, and
 `multiview-grid-mpv.e2e.ts`.
 
+## Session hand-over (mini player)
+
+A frame-copy session can outlive the player that started it. On the way to
+or from the mini player the controller detaches its frame view and parks the
+session instead of disposing it, and the next controller that starts the same
+`streamUrl` attaches its own canvas to that session id. The rules are in
+[mini-player.md](mini-player.md#embedded-mpv-the-running-session-moves).
+Native-view sessions are never parked.
+
 ## HLS Redirects
 
 The bundled libmpv/FFmpeg resolves relative URIs in an HLS playlist against the URL it was asked to open, not the URL an HTTP redirect landed on (#1688). A redirect service or panel URL that answers `302` with a master playlist containing relative variants therefore makes MPV request the variants from the wrong host and fail with 404.
@@ -687,24 +785,51 @@ Seeking has two IPC shapes. The timeline scrub commits one absolute target (`see
 
 Audio tracks are discovered from MPV's `track-list` property. The selected track is controlled through MPV's `aid` property. Switching tracks must not reload the stream.
 
-Subtitle tracks mirror the audio-track contract: same `track-list` source, same parsing pipeline, but selected through MPV's `sid` property. A `trackId` of `-1` from the renderer is interpreted as "disable subtitles" and translated to `sid=no` at the addon boundary. Playback speed is observed and set through MPV's `speed` property, clamped at the addon to `[0.25, 4.0]`. Aspect override uses MPV's `video-aspect-override` property as a passthrough string ("no", "16:9", "4:3", "21:9", "2.35:1"). All four properties (`sid`, `speed`, `video-aspect-override`, plus `aid`) are observed at session init so renderer state stays in sync with the native side without needing extra round-trips.
+Subtitle tracks mirror the audio-track contract: same `track-list` source, same parsing pipeline, but selected through MPV's `sid` property. A `trackId` of `-1` from the renderer is interpreted as "disable subtitles" and translated to `sid=no` at the addon boundary. Playback speed is observed and set through MPV's `speed` property, clamped at the addon to `[0.25, 4.0]`. Aspect override uses MPV's `video-aspect-override` property as a passthrough string ("no", "16:9", "4:3", "21:9", "2.35:1"). On the libmpv backends, all four properties (`sid`, `speed`, `video-aspect-override`, plus `aid`) are observed at session init so renderer state stays in sync with the native side without needing extra round-trips.
 
-During Live TV playback, the open player view remembers an explicit
-**Subtitles → Off** across channel changes and renderer retries. New sessions
-with subtitle controls append `sid=no` after the saved MPV options, before
-initialization. Picking a track clears the remembered Off; the track number
-only applies to the current stream. Loading an external subtitle file selects
-it for the current session and leaves the choice for the next channel intact.
-Closing the view discards the choice. The global caption setting and non-live
-playback are unaffected.
+When **Show subtitles** is off, new Embedded MPV sessions with subtitle
+controls append `sid=no` after the saved MPV options, before initialization.
+This applies to live TV, movies and series in every Multiview window.
+Changing the setting does not restart an active stream.
+
+With **Show subtitles** on, the open Live TV player view still remembers an
+explicit **Subtitles → Off** across channel changes and renderer retries.
+Picking a track clears the remembered Off. The track number only applies to
+the current stream. Loading an external subtitle file selects it for the
+current session and leaves the choice for the next channel intact. Closing
+the view discards the choice.
+
+The macOS native-view addon also exports `addSubtitle` (`sub-add <path>
+select`), `setSubtitleDelay` (`sub-delay`, clamped to ±60 s) and
+`setSubtitleStyle` (`sub-scale`, `sub-pos`, `sub-color`), so it reports the
+`externalSubtitles`, `subtitleDelay`, `subtitleStyle` and `subtitlePosition`
+capabilities. All are asynchronous; with `IPTVNATOR_TRACE_EMBEDDED_MPV=1` the
+addon also traces the values mpv reports back (`property sub-pos=…`). The snapshot learns about a loaded file from the observed
+`track-list` and `sid`; a file mpv cannot read adds no track and does not
+interrupt playback. The Windows and Linux native-view addons do not export
+them. The dock offers its Subtitles button when there is a track **or** the
+engine has `externalSubtitles`, because loading a file is what creates the
+first track.
 
 File chapters come from MPV's `chapter-list` property, observed as a node next to `track-list` by the macOS and Windows addons and the frame-copy helper, and cleared on every `START_FILE` so a replacement file never shows the previous one's chapters. Each snapshot carries `chapters: [{ timeSeconds, title? }]` (the helper always emits the key, because the adapter merges snapshot events field by field); `EmbeddedMpvNativeService` validates it with `normalizeEmbeddedMpvChapters` into `EmbeddedMpvSession.chapters`, and an older binary without the field yields `[]`. The Linux `mpv --wid` poller does not read chapters. The renderer maps them to timeline segments — see "Timeline segments" in the [player controls contract](player-controls-contract.md).
 
-The renderer learns which features the loaded addon binary supports through the `EmbeddedMpvSupport.capabilities` field returned from `getEmbeddedMpvSupport()`. The service probes `typeof addon.<method> === 'function'` for each optional native export. Older addon binaries with the original audio-only surface return `capabilities: { subtitles: false, playbackSpeed: false, aspectOverride: false, screenshot: false, recording: false }`, and the renderer hides the corresponding controls instead of throwing at runtime. Linux intentionally does not export libmpv-only optional controls while it uses the process-isolated `mpv --wid` backend. Video fit is the exception: Linux sets `keepaspect` and `panscan` over the JSON IPC socket, so `setVideoFit` is exported on every platform.
+The renderer learns which features the loaded addon binary supports through the `EmbeddedMpvSupport.capabilities` field returned from `getEmbeddedMpvSupport()`. The service probes `typeof addon.<method> === 'function'` for each optional native export. Older addon binaries with the original audio-only surface return `capabilities: { subtitles: false, playbackSpeed: false, aspectOverride: false, screenshot: false, recording: false }`, and the renderer hides the corresponding controls instead of throwing at runtime. The Linux `mpv --wid` backend exports `setSubtitleTrack` and `setVideoFit` over the private JSON IPC socket. Video fit uses `keepaspect` and `panscan`. Controls that require in-process libmpv remain unavailable.
 
-Linux audio-track discovery works differently from macOS/Windows because the hand-rolled JSON IPC reply parser only understands scalar `data` values: the poll loop reads `track-list/count` every tick and walks the scalar `track-list/N/{type,id,title,lang,default,forced}` sub-properties only when the count changes. The selected track is reconciled from the scalar `aid` property on every tick (`aid` reads back non-numeric when audio is disabled, which maps to "no selection"). Track switching still goes through `set_property aid` over the same socket.
+The Linux native-view poller reads scalar `track-list/count` every tick. When
+the count changes it walks `track-list/N/{type,id,title,lang,default,forced}`
+once to build both menus. Audio and subtitle IDs can overlap, so the poller
+keeps separate lists and reads `aid` every tick and `sid` only when there are
+subtitle tracks. A non-numeric value means no selection. Switching sends
+`set_property` with the corresponding ID or `sid` set to `"no"` for Off.
+The next poll reports the selection that mpv applied. If a required type or
+ID read fails, the poller keeps both menus and invalidates the cached count
+so the next poll retries even if the count returns to its previous value.
+Automatic reconnects launch a fresh Linux process with the user's explicit
+`sid` choice after the session options. A user-driven load clears that choice.
 
-Video fit is an explicit session override. The addon/helper captures the original
+The renderer replays a [saved video fit](player-controls-contract.md#video-fit)
+as an explicit session override when the engine is ready. Selecting Fit clears
+the preference and resets the overridden session. The addon/helper captures the original
 `keepaspect` and `panscan` values before Crop or Stretch and restores them on Fit;
 an untouched session receives no reset command. Linux recaptures after its IPC
 socket changes. For frame-copy, Crop/Stretch request the entire viewport as the
@@ -712,6 +837,11 @@ render target; aspect-fit target sizing would otherwise make these commands
 visually ineffective. Fit returns to the existing aspect-fit target size.
 
 ## Stream Stats Properties
+
+Frame-copy clears the display size at each file start. When playback restarts
+with either dimension missing, the helper reads both `dwidth` and `dheight`
+from libmpv and reapplies the render size. Equal dimensions across files may
+produce no property change. Audio-only loads keep zero dimensions.
 
 The shared controls' stream-info popover (top-right `info` button, contract in
 [player-controls-contract.md](./player-controls-contract.md#stream-info-popover))
@@ -765,7 +895,7 @@ publishes position, pause and EOF, where a slow answer delays real playback
 state. Eleven round trips per tick for a dock that cannot render them is not a
 trade worth making, so that backend collects no stats at all and its snapshot
 leaves every field at its default. This joins the features the Linux
-out-of-process path already does not export (subtitles, speed, aspect,
+out-of-process path already does not export (external subtitle files, speed, aspect,
 recording). A source-text invariant in `embedded-mpv-native-source.spec.ts`
 asserts the properties are never passed to the `queryLinuxMpv*` helpers, so
 re-adding the polling fails CI.
@@ -1138,10 +1268,18 @@ controls host. The renderer files live under
   `dockPanelOpen` chip-panel signal that suspends arrow shortcuts) and
   `EmbeddedMpvFeedback` (transient keypress feedback). They are not the
   frame-copy shared-controls state.
+- `embedded-mpv-dock-layout.ts` — native-view `EmbeddedMpvDockLayout`:
+  measures the player and plans which dock controls stay inline and which
+  fold into More.
 - `embedded-mpv-dock-panels.ts` — native-view `EmbeddedMpvDockPanelState`:
   builds the active horizontal chip-panel view model (audio, subtitle, speed,
-  aspect) from the menu state, routes chip selection back to the session
+  aspect, More) from the menu state, routes chip selection back to the session
   controller, and restores toggle-button focus after a panel closes.
+  The subtitle panel ends with `menuitem` chips for loading a file and
+  shifting the timing. They reuse the shared controls commands, and leave the
+  panel open so the new track or delay is visible. The chip beside Off opens
+  the appearance panel (size, position, color) in place of the tracks; Back
+  returns to them. `embedded-mpv-dock-subtitle-actions.ts` owns these chips.
 - `embedded-mpv-dock-panel.component.ts` — standalone
   `app-embedded-mpv-dock-panel` that morphs the dock row inside the
   fixed-height controls strip: back button + title + horizontally scrollable
@@ -1170,7 +1308,9 @@ closure on the controller that returns one of two bound shapes, evaluated
 each time the active bounds-sync runs:
 
 - **Modal overlay open** (any MatDialog, including the command palette) → `HIDDEN_BOUNDS`. The MPV video host moves off-screen so the dialog has the full window.
-- **Otherwise** → full host bounds.
+- **Otherwise** → full host bounds. With `controlsOverlay`, they carry
+  `controlsInset`: the strip's height while the controls are shown, 0 while
+  they are hidden. Showing or hiding the controls triggers a sync.
 
 Control menus never influence bounds: all five (volume, audio, subtitle,
 speed, aspect) render horizontally inside the fixed-height controls strip
@@ -1186,8 +1326,23 @@ re-letterboxes. The popover-era 300 px bottom cutout
 global arrow-key shortcuts (seek/volume) are suspended so arrows walk the
 chips instead.
 
-The viewport DOM element reserves `--embedded-mpv-controls-height` (64 px;
-88 px under the narrow breakpoint) at the bottom when controls are enabled, so
+The dock row adapts to the player's own width, not the window's
+(`planDock` in `embedded-mpv-dock-layout.ts`, fed by a `ResizeObserver` on the
+player root). While every control and a usable seek bar fit, the row stays
+full. Below that the dock turns compact: the seek bar becomes a full-width
+line along the strip's top edge, time reads "12:04 / 45:10" in the row, and
+actions fold into a More button until the row fits, in this order: aspect,
+picture, fit, speed, audio, recording, subtitles. The ±10 buttons go last (the
+seek bar and arrow keys still seek). More morphs the row into an action-chip
+ribbon (`menuitem` roles); a chip opens its own panel in place of the ribbon,
+and focus returns to More when it closes. The strip keeps its 64 px in every
+layout, so folding never moves the native view. The metrics in `planDock`
+mirror the component stylesheet; change them together. Live playback renders
+neither the seek bar nor the ±10 buttons.
+
+Without `controlsOverlay`, the viewport DOM element reserves
+`--embedded-mpv-controls-height` (64 px; 88 px under the narrow breakpoint) at
+the bottom when controls are enabled, so
 the controls strip — including the in-dock panels — is always DOM and always
 reachable for hover-to-reveal.
 
@@ -1238,16 +1393,16 @@ the channel sidebar's content settling, panels loading below the player.
 `ResizeObserver` reports size changes only and no DOM event observes
 "position changed", so before #1428 the native child window silently kept its
 stale coordinates and rendered offset from the DOM stage. The session
-controller therefore polls the host bounds every 500 ms while a session is
-active, compares them against the last synced bounds with a half-pixel
+controller therefore polls the host bounds every 500 ms during a native-view
+session, compares them against the last synced bounds with a half-pixel
 tolerance, and schedules a re-sync only on drift — idle cost is one
 `getBoundingClientRect` per tick with no IPC. The interval is registered
 outside Angular's zone (a zone timer would run app-wide change detection
 every tick for the whole stream) and never re-enters it, because the drift
 path is rAF → `setEmbeddedMpvBounds` IPC and touches no Angular state.
-Frame-copy skips the measurement entirely: its canvas is laid out by the
-DOM and moves with the layout, so only the native-view child window can go
-stale on a position-only shift.
+Frame-copy installs neither the position polling timer nor the scroll
+listener. Its canvas moves with the DOM. The size observer, window resize
+handler and display scale watch still update the frame dimensions.
 
 ### Controls ownership by engine
 
@@ -1394,7 +1549,7 @@ Linux release profiles:
   the pinned source-built closure and a `bundled-lgpl-frame-copy` manifest.
 - `IPTVNATOR_LINUX_FRAME_COPY_PROFILE=flatpak` builds Flatpak with the same
   source-built closure and manifest origin. Its app-level probe reconstructs
-  only the exact Freedesktop 24.08 EGL external-platform search path inside the
+  only the exact Freedesktop 26.08 EGL external-platform search path inside the
   trusted `/app` payload.
 - Flatpak is an isolated packaging pass and keeps `iptvnator` as the real
   Electron ELF so Electron Builder's `electron-wrapper` passes it directly to
@@ -1481,6 +1636,25 @@ The patch builds the file for every Apple audio output and links Foundation
 for `ao_avfoundation`. The builder also passes `-Db_lundef=true` and fails if
 `nm -m -u` reports any `dynamically looked up` symbol in the runtime dylibs.
 
+Local entry `0004`: mpv's meson enables `videotoolbox-gl` only together with
+`gl-cocoa`, which needs the Cocoa window backend that this runtime disables.
+Without the interop `hwdec=auto` selects `videotoolbox-copy`, which downloads
+every decoded frame to system memory and uploads it again, and an explicit
+`hwdec=videotoolbox` falls back to software decoding. Measured on an M5 Pro
+with the frame-copy helper alone, 2160p60 HEVC costs about 1.2 W of CPU power
+with the copy and 0.1 to 0.25 W with the interop (about 0.1 W with this runtime after the patch). The patch
+enables `videotoolbox-gl` on macOS when `plain-gl` is built and links the
+OpenGL framework; `hwdec_mac_gl.c` only needs the embedder's CGL context. The
+builder passes `-Dvideotoolbox-gl=enabled`, so a build that loses the interop
+fails. Both engines link this libmpv. The helper reports the active decoder
+as `hwdec-current` on stderr.
+
+Kill switch: `IPTVNATOR_DISABLE_EMBEDDED_MPV_ZERO_COPY_DECODING=1` makes both
+macOS engines request `hwdec=videotoolbox-copy`, the decoder `auto` selected
+before the interop (frame-copy through the helper's `--hwdec` argument,
+native-view in the addon). A user line `hwdec=...` in the extra options still
+wins. Registered in `tools/kill-switches/kill-switches.json`.
+
 After building an LGPL-compatible prefix for a platform/architecture:
 
 ```bash
@@ -1565,8 +1739,10 @@ flat archives, and preserves the DLL basename encoded by the import library.
 
 The Linux builder pins FFmpeg `8.1`, mpv `0.41.0`, libplacebo `7.360.1`,
 libass `0.17.3`, FreeType `2.13.3`, FriBidi `1.0.16`, HarfBuzz `8.5.0`,
-Expat `2.8.2`, Fontconfig `2.16.0`, OpenSSL `3.5.7`, hwdata `0.409`, and
-libdisplay-info `0.1.1`. FFmpeg disables autodetected external libraries.
+Expat `2.8.2`, Fontconfig `2.16.0`, OpenSSL `3.5.7`, libxml2 `2.15.4`,
+hwdata `0.409`, and libdisplay-info `0.1.1`. FFmpeg disables autodetected
+external libraries. Its DASH demuxer requires the shared libxml2 parser,
+enabled explicitly alongside HLS. Fontconfig continues to use Expat.
 Libplacebo is checked out at an exact git commit with all required submodules.
 The hwdata archive and its `pnp.ids` build input are pinned so
 libdisplay-info cannot silently consume `/usr/share/hwdata` from the builder.
@@ -1664,6 +1840,25 @@ The packaged x64 Playwright smoke first runs its fixture-contract target and
 passes Chromium `--ignore-gpu-blocklist` so Mesa llvmpipe can expose WebGL2 in
 CI. That launch-only flag does not bypass any manifest, hash, loader, or helper
 capability check; `--no-sandbox` is added only when the runner is root.
+On macOS, `electron-backend-e2e:packaged-native-view-smoke` launches the
+packaged app of both architectures in `build-and-make.yaml` with native-view
+forced and plays a synthetic H.264 clip until the addon has drawn 120 frames.
+It logs which renderer (`gl` or `sw`) and decoder the runner used but accepts
+either, because a CI machine may lack OpenGL or VideoToolbox. The step fails
+the job on pull requests, master and tag builds alike; it passed on the signed
+master packages of both architectures before it became blocking there. Run it
+against any
+packaged app by setting `IPTVNATOR_E2E_PACKAGED_EXECUTABLE` to
+`IPTVnator.app/Contents/MacOS/IPTVnator`; add
+`IPTVNATOR_EMBEDDED_MPV_RENDERER=sw` to cover the software fallback.
+The smoke also times frames 121 to 240 of the 25 fps clip (4.8 s of video)
+and fails above 15 s. mpv announces the next frame while the software renderer
+still draws the current one; the render queue has to remember that request,
+otherwise the frame is drawn only after mpv gives up waiting for it and
+playback runs at a few frames per second.
+The software renderer must also call `mpv_render_context_report_swap` for every
+frame: hidden frames report theirs, and once mpv has seen one report it waits up
+to 200 ms for each later one.
 Bundled package layouts must include the generated notices and exact license
 tree. The separately uploaded
 `linux-frame-copy-runtime-sources.tar.xz` contains the exact archive set,

@@ -28,12 +28,12 @@ import { SettingsContextService } from '@iptvnator/workspace/shell/util/settings
 import { TranslateModule, TranslateService } from '@ngx-translate/core';
 import {
     EpgSourceReconciliationError,
-    getAndroidSettingsControls,
     RuntimeCapabilitiesService,
     ServerStorageStatusService,
     SETTINGS_PROFILES_STATE,
-    injectTranslationTick,
 } from '@iptvnator/services';
+import { getAndroidSettingsControls } from '@iptvnator/services/android-shell-controls';
+import { injectTranslationTick } from '@iptvnator/services/translation-tick';
 import { VodSourceDiscoveryService } from '@iptvnator/portal/shared/data-access';
 import { dialogSize } from '@iptvnator/ui/dialog/dialog-size';
 import {
@@ -63,7 +63,6 @@ import { SettingsGeneralSectionComponent } from './settings-general-section.comp
 import { SETTINGS_DEFAULT_SECTION, SettingsSection } from './settings.models';
 import {
     buildSettingsPlayerOptions,
-    buildSettingsSectionNavItems,
     SETTINGS_COVER_SIZE_OPTIONS,
     SETTINGS_EPG_VIEW_MODE_OPTIONS,
     SETTINGS_STARTUP_BEHAVIOR_OPTIONS,
@@ -73,8 +72,13 @@ import {
 } from './settings-options';
 import { SettingsParentalLockFacade } from './settings-parental-lock.facade';
 import { SettingsProfilesSectionComponent } from './settings-profiles-section.component';
+import {
+    injectSettingsSectionNav,
+    SETTINGS_LAB_SECTIONS,
+} from './settings-section-nav';
 import { SettingsParentalLockSectionComponent } from './settings-parental-section.component';
 import { SettingsPlaybackSectionComponent } from './settings-playback-section.component';
+import { SettingsProxySectionComponent } from './settings-proxy-section.component';
 import { SettingsRemoteControlFacade } from './settings-remote-control.facade';
 import { SettingsRemoteControlSectionComponent } from './settings-remote-control-section.component';
 import { SettingsSearchFacade } from './settings-search.facade';
@@ -124,9 +128,11 @@ import { SettingsSnackbarService } from './settings-snackbar.service';
         SettingsAppearanceSectionComponent,
         SettingsParentalLockSectionComponent,
         SettingsPlaybackSectionComponent,
+        SettingsProxySectionComponent,
         SettingsRemoteControlSectionComponent,
         SettingsSearchResultsComponent,
         SettingsProfilesSectionComponent,
+        SETTINGS_LAB_SECTIONS,
         SettingsTmdbSectionComponent,
     ],
     changeDetection: ChangeDetectionStrategy.OnPush,
@@ -171,7 +177,7 @@ export class SettingsComponent
     private readonly settingsSnackbar = inject(SettingsSnackbarService);
     private readonly unloadGuard = inject(SettingsUnloadGuardService);
     readonly confirmLeaveWithUnsavedChanges = this.unloadGuard.confirmLeave;
-    private readonly runtime = inject(RuntimeCapabilitiesService);
+    protected readonly runtime = inject(RuntimeCapabilitiesService);
     private readonly vodSourceDiscovery = inject(VodSourceDiscoveryService);
     private readonly matDialog = inject(MatDialog);
     private readonly route = inject(ActivatedRoute);
@@ -213,7 +219,7 @@ export class SettingsComponent
     /** Player options */
     readonly players = computed(() =>
         buildSettingsPlayerOptions({
-            supportsEmbeddedMpv: this.embeddedMpv.supported(),
+            supportsEmbeddedMpv: this.embeddedMpv.selectable(),
             supportsManagedExternalPlayers: this.supportsManagedExternalPlayers,
         })
     );
@@ -261,16 +267,13 @@ export class SettingsComponent
     readonly epgViewModeOptions = SETTINGS_EPG_VIEW_MODE_OPTIONS;
 
     readonly profilesState = inject(SETTINGS_PROFILES_STATE);
-    readonly sectionNavItems = computed<SettingsSection[]>(() =>
-        buildSettingsSectionNavItems({
-            supportsEpg: this.form.supportsEpgDisplay,
-            supportsRemoteControl: this.supportsRemoteControl,
-            supportsServerStorage: this.supportsServerStorage,
-            supportsAndroidSettings: !!this.androidSettingsControls,
-            supportsProfiles: this.profilesState() !== 'unsupported',
-            supportsStorageUsage: this.runtime.supportsStorageUsage,
-        })
-    );
+    readonly sectionNavItems = injectSettingsSectionNav(() => ({
+        supportsEpg: this.form.supportsEpgDisplay,
+        supportsRemoteControl: this.supportsRemoteControl,
+        supportsServerStorage: this.supportsServerStorage,
+        supportsAndroidSettings: !!this.androidSettingsControls,
+        supportsDesktop: this.isDesktop,
+    }));
     get sectionNav(): SettingsSection[] {
         return this.sectionNavItems().filter((section) => section.visible);
     }
@@ -335,15 +338,17 @@ export class SettingsComponent
             }
             this.settingsCtx.setDirtySections(sections);
         });
-        // The frame-copy opt-in may not be what the engine runs (it was not
-        // available at launch): the restart notice compares against that.
+        // The saved engine choice may not be what the app runs (another
+        // player was saved at launch, frame-copy was not usable, or an env
+        // override decided): the restart notice compares against the running
+        // engine, and skips the control where a restart changes nothing.
         effect(() => {
-            if (this.embeddedMpv.support()) {
-                this.form.setRunningValue(
-                    'embeddedMpvFrameCopy',
-                    this.embeddedMpv.frameCopyActive()
-                );
-            }
+            const mpv = this.embeddedMpv;
+            if (!mpv.support()) return;
+            this.form.setRunningValue(
+                'embeddedMpvNativeView',
+                mpv.runningNativeView()
+            );
         });
         effect(() => {
             const status = this.appUpdate.status()?.status;
@@ -449,18 +454,14 @@ export class SettingsComponent
                 .afterClosed()
         );
 
-        if (choice === 'save') {
-            return this.persistSettings();
-        }
+        if (choice === 'save') return this.persistSettings();
 
-        if (choice === 'discard') {
-            // Also reverts the live theme preview — leaving must not keep a
-            // theme the store never saved.
-            this.discardChanges();
-            return true;
-        }
+        if (choice !== 'discard') return false;
 
-        return false;
+        // Also reverts the live theme preview — leaving must not keep a
+        // theme the store never saved.
+        this.discardChanges();
+        return true;
     }
 
     /** @returns whether saved/applied settings include every current edit */

@@ -312,6 +312,7 @@ test.describe('Packaged Linux embedded MPV frame-copy runtime', () => {
                     window.electron.setEmbeddedMpvSubtitleStyle?.(sessionId, {
                         sizePercent: 150,
                         color: '#ffe94f',
+                        raisePercent: 20,
                     }),
                 created.id
             );
@@ -413,6 +414,10 @@ test.describe('Packaged Linux embedded MPV frame-copy runtime', () => {
                     )
                     .toMatchObject({
                         streamUrl,
+                        // Both sources are 64x36. libmpv may coalesce
+                        // unchanged dimension notifications across loads.
+                        videoWidth: 64,
+                        videoHeight: 36,
                         stats: { videoCodec, container },
                     });
             }

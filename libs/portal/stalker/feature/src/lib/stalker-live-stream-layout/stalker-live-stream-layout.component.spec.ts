@@ -1,3 +1,4 @@
+import { ChannelVisibilityService } from '@iptvnator/m3u-state';
 import { EventEmitter, signal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { By } from '@angular/platform-browser';
@@ -13,7 +14,6 @@ import {
     ACTIVE_EPG_FALLBACK_SIZE,
     StalkerStore,
 } from '@iptvnator/portal/stalker/data-access/store';
-import { EpgListViewComponent, EpgTimelineComponent } from '@iptvnator/ui/epg';
 import { AudioPlayerComponent } from '@iptvnator/ui/playback';
 import { TranslatePipe, TranslateService } from '@ngx-translate/core';
 import {
@@ -43,6 +43,7 @@ import {
     StubAudioPlayerComponent,
     StubChannelListItemComponent,
     StubEpgTimelineComponent,
+    EPG_PANEL_STUB,
     liveCategoriesPopoverProvider,
     StubPortalEmptyStateComponent,
     StubResizableDirective,
@@ -131,6 +132,7 @@ describe('StalkerLiveStreamLayoutComponent', () => {
     const stalkerStore = {
         getSelectedCategoryLabel: signal({ name: 'News', labelKey: null }),
         itvChannels,
+        visibleItvChannels: itvChannels,
         radioChannels,
         searchPhrase,
         hasMoreChannels,
@@ -277,6 +279,7 @@ describe('StalkerLiveStreamLayoutComponent', () => {
         await TestBed.configureTestingModule({
             imports: [StalkerLiveStreamLayoutComponent, NoopAnimationsModule],
             providers: [
+                { provide: ChannelVisibilityService, useValue: {} },
                 { provide: StalkerStore, useValue: stalkerStore },
                 liveCategoriesPopoverProvider,
                 {
@@ -340,8 +343,6 @@ describe('StalkerLiveStreamLayoutComponent', () => {
                     imports: [
                         ChannelListItemComponent,
                         AudioPlayerComponent,
-                        EpgListViewComponent,
-                        EpgTimelineComponent,
                         PortalEmptyStateComponent,
                         ResizableDirective,
                         TranslatePipe,
@@ -363,6 +364,7 @@ describe('StalkerLiveStreamLayoutComponent', () => {
                     ],
                 },
             })
+            .overrideComponent(...EPG_PANEL_STUB)
             .compileComponents();
 
         fixture = TestBed.createComponent(StalkerLiveStreamLayoutComponent);
@@ -442,12 +444,12 @@ describe('StalkerLiveStreamLayoutComponent', () => {
                     ).showEpg()
             )
         ).toBe(true);
+        // Details and the stream address are in the menu without a guide.
         expect(
-            channelRows.every(
-                (row) =>
-                    !(
-                        row.componentInstance as StubChannelListItemComponent
-                    ).showDetailsContextMenu()
+            channelRows.every((row) =>
+                (
+                    row.componentInstance as StubChannelListItemComponent
+                ).showDetailsContextMenu()
             )
         ).toBe(true);
     });
@@ -510,12 +512,12 @@ describe('StalkerLiveStreamLayoutComponent', () => {
                     ).showEpg()
             )
         ).toBe(true);
+        // Details and the stream address are in the menu without a guide.
         expect(
-            channelRows.every(
-                (row) =>
-                    !(
-                        row.componentInstance as StubChannelListItemComponent
-                    ).showDetailsContextMenu()
+            channelRows.every((row) =>
+                (
+                    row.componentInstance as StubChannelListItemComponent
+                ).showDetailsContextMenu()
             )
         ).toBe(true);
     });
@@ -530,7 +532,7 @@ describe('StalkerLiveStreamLayoutComponent', () => {
         await fixture.whenStable();
         fixture.detectChanges();
 
-        expect(component.isLiveEpgPanelCollapsed()).toBe(true);
+        expect(component.epgPanel.isCollapsed()).toBe(true);
         expect(
             fixture.nativeElement
                 .querySelector('.epg')
@@ -544,14 +546,14 @@ describe('StalkerLiveStreamLayoutComponent', () => {
     });
 
     it('persists live EPG panel toggle changes', () => {
-        component.onLiveEpgPanelCollapsedChange(true);
+        component.epgPanel.setCollapsed(true);
 
-        expect(component.isLiveEpgPanelCollapsed()).toBe(true);
+        expect(component.epgPanel.isCollapsed()).toBe(true);
         expect(localStorage.getItem(LIVE_EPG_PANEL_STATE_STORAGE_KEY)).toBe(
             'collapsed'
         );
 
-        component.onLiveEpgPanelCollapsedChange(false);
+        component.epgPanel.setCollapsed(false);
 
         expect(localStorage.getItem(LIVE_EPG_PANEL_STATE_STORAGE_KEY)).toBe(
             'expanded'

@@ -74,9 +74,11 @@ this toolchain migration.
 
 ## Angular 22 Toolchain Compatibility
 
-Angular 22 and CLI/build 22.2.5 use Nx 24.0.4 and TypeScript
-6.0. Framework and CLI patch numbers may differ; keep framework packages aligned
+The workspace uses Angular 22.3.4, CLI/build 22.3.2, Nx 24.1.1 and TypeScript
+6.0. Framework and CLI patch numbers may differ. Keep framework packages aligned
 in both dependency sections and all official Nx packages on one exact version.
+When updating the [patched service worker](pwa-self-hosted.md#application-updates-and-offline-recovery),
+also update the patch path in the `web-e2e:test-service-worker` inputs.
 Use `.nvmrc` for development/CI (Node 24.22.1); supported LTS Node ranges are
 `^22.23.4 || ^24.22.1`. These security floors include the October 2026
 Brotli, TLS, DNS and HTTP fixes. All Docker build/native/runtime stages use
@@ -130,7 +132,7 @@ Electron's webpack build resolves `ts-loader` 9.6.2 through the existing
 `nx-electron` version range. Keep at least 9.5.7: earlier versions clear
 `rootDir` in transpile-only mode and fail with TypeScript 6 (TS5011/TS6059).
 
-Angular unit-test setup explicitly uses `setupZonelessTestEnv` and separately
+Angular Jest setup explicitly uses `setupZonelessTestEnv` and separately
 imports `zone.js/testing` for existing `fakeAsync` helpers. This preserves the
 Angular 21 scheduler used by jest-preset-angular 15: its `setupZoneTestEnv` loaded
 Zone but did not provide zone-based change detection on Angular 20+. Preset 17
@@ -140,9 +142,44 @@ does provide it, which disables automatic fixture rendering and changes
 keeps `provideZoneChangeDetection`. Browser and Electron E2E validate both
 runtimes.
 
+Vitest projects declare an explicit `nx:run-commands` test target with
+`vitest` in `metadata.technologies`. The project filter under
+`targetDefaults.test` in `nx.json` lists these projects and supplies the
+command, project root, cache inputs and coverage output. Keep them out of
+the Jest plugin's include list.
+
+`libs/shared/testing/vitest.config.mts` resolves public aliases from
+`tsconfig.base.json` and isolates each spec in a VM context. Node is the
+default environment. Individual browser specs can opt into jsdom with
+`@vitest-environment jsdom`. Projects that use Angular TestBed run in
+jsdom with zoneless change detection. Service suites such as
+`portal-shared-util`, `shared-server-storage` and `shared-tmdb-runtime` use
+this setup without the Angular JIT plugin. The plugin compiles templates
+for the suites listed in `compileComponents`. The single-pass JIT transform
+(`fastCompile`) is enabled for `portal-catalog-feature`,
+`portal-downloads-feature`, `shared-portals`, `ui-playback` and
+`workspace-settings-feature`. Before enabling it for another suite, compare
+the JUnit test cases and the source files in the coverage reports. Keep the
+spec type check and the Angular web build as separate checks for TypeScript
+and template diagnostics.
+
+EPG and playback load their own browser API shims. Playback also waits for
+pending dynamic imports before Vitest closes each file's VM. Use async hooks
+and await external IPC promises before `fixture.whenStable()`.
+
+The settings registry and profile swatch tests read the English translations
+from disk. Their project targets extend the shared test inputs with
+`apps/web/src/assets/i18n/en.json` so a translation change invalidates both
+cached results.
+
+The `ui-epg` test target sets `TZ=Europe/Berlin` so the guide and timeline
+exercise both daylight saving transitions. Nx replaces the entire `env`
+object when a project overrides it. Keep `IPTVNATOR_TEST_ROOT` alongside
+`TZ` in that target.
+
 ## Vite Dev-Server Patch
 
-Angular's development builder (`@angular/build` 22.3.1) resolves Vite `8.3.8`.
+Angular's development builder (`@angular/build` 22.3.2) resolves Vite `8.3.8`.
 It contains upstream precise asset/worker URL matchers, but also uses them as
 raw-code prefilters. Those prefilters reject valid expressions containing
 comments before the handlers can strip the comments and apply the precise matchers.
@@ -270,6 +307,21 @@ It owns epoch-millisecond time-axis projection, ticks and clipping used by Angul
 EPG and the independent TV grid. Provider parsing, Angular controllers and Preact
 navigation remain with their respective adapters and feature projects.
 
+`libs/shared/epg-parser` is the Node XMLTV utility `shared-epg-parser`
+(`scope:shared`, `domain:shared-runtime`, `type:util`). Consumers use
+`@iptvnator/shared/epg-parser` for the parser and batch types. Its `/time`
+entry point is shared with the SQLite adapter. Keep IPC, database access
+and source I/O in the consuming runtime.
+
+`libs/shared/epg-store` is the Node SQLite library `shared-epg-store`
+(`scope:shared`, `domain:shared-runtime`, `type:data-access`). Node runtimes
+import `@iptvnator/shared/epg-store` for stream decoding, import and maintenance.
+The caller supplies a dedicated connection and an authorized source opener.
+Read workers use `@iptvnator/shared/epg-store/queries` separately. The import
+worker must not load Drizzle or the programme search through the store barrel.
+The store uses the parser and the narrow database entry points. Renderer code
+uses the EPG runtime bridge. ESLint bars direct imports of the store there.
+
 ## Project Tags
 
 Every Nx project keeps one tag from each family in `project.json`:
@@ -302,8 +354,10 @@ dependency of `web-backend`, not an imported application module. The
 `tv-webos-service` app (`scope:tv`, `domain:tv`, `type:app`) is the webOS JS
 service packed into the LG package; it runs on Node 8 and may use Node built-ins,
 so the TV runtime import restrictions do not apply to it. Its domain
-constraint permits TV, TMDB, provider, M3U and shared-contract libraries, while the
-same type constraints still apply. TV runtime imports additionally reject
+constraint permits TV, TMDB, provider, M3U, shared-contract and the narrowly
+tagged framework-free shared-sync library, while the same type constraints
+still apply. TV cannot directly import other shared-runtime libraries. TV
+runtime imports additionally reject
 Angular, Electron and Node. The framework-free provider sub-entrypoints are
 `@iptvnator/portal/xtream/client` and `@iptvnator/portal/stalker/client`;
 see [TV architecture](tv-application.md). `shared-tmdb` exposes
@@ -320,10 +374,14 @@ self-hosted server storage client (API client, user-data sync, playlist
 documents, migration). Only the web app imports it; it reaches `services`
 internals through `@iptvnator/services/server-storage-support`, and `services`
 never imports it back.
-`shared-sync` (`@iptvnator/shared/sync/activity` and `/history`, same tags)
-holds the activity and history sync clients and stores; only
-`workspace-runtime-data-access` imports them. It builds on
+`shared-sync` (`@iptvnator/shared/sync/activity` and `/history`, existing
+shared-runtime tags plus `domain:shared-sync`) holds activity and history sync
+clients and stores; workspace-runtime-data-access and TV import the
+framework-free activity entrypoint. It builds on
 `@iptvnator/services/sync-support`, and `services` never imports it back.
+The TV's optional namespaced IndexedDB activity adapter binds records and
+pending operations to exact URL, instance, profile and consent, while the
+default web adapter retains its historical database name and record validation.
 
 `workspace-shell-util` is a deliberate path/tag exception:
 `libs/workspace/shell/util` is tagged `type:data-access` because it exports
@@ -332,6 +390,11 @@ those services eagerly from `apps/web/src/app/app.routes.ts` without pulling
 the lazy workspace shell feature into the initial bundle.
 
 ## Import Aliases and Public APIs
+
+`@iptvnator/shared/database/epg-cache` shares the guide schema, cache
+selection and read-only connection lifecycle with the Electron workers.
+The sub-entry avoids loading the main database module and its native binding
+before worker bootstrap.
 
 `@iptvnator/shared/testing/runtime-coverage` is a Node-only test entry. It keeps
 Istanbul, esbuild hooks and temporary coverage files out of the browser-safe
@@ -347,6 +410,14 @@ sub-entrypoints are `@iptvnator/shared/interfaces/ipc-commands` and
 `@iptvnator/shared/interfaces` barrel pulls in `ngx-indexed-db`, which the
 preload bundle must not carry, so the preload only type-imports the barrel
 and value-imports those two dependency-free modules directly.
+
+Use `@iptvnator/portal/shared/ui/catalog-grid` for the catalog grid and
+infinite scroll directive, and `@iptvnator/portal/shared/data-access/workspace-back`
+for back navigation in shared portal views. These public entry points let
+Angular tests load the same components and injection tokens without
+traversing unrelated portal features. Import them consistently in specs
+and production code.
+
 `@iptvnator/workspace/shell/util/settings-search` exists for the opposite
 reason: the main `workspace-shell-util` barrel is imported eagerly, and the
 settings search index must stay in the lazy settings and shell chunks.
@@ -450,8 +521,8 @@ checks the current selection again before applying it. This keeps age metadata
 off the launch path without changing the module-boundary rules.
 `@iptvnator/shared/tmdb/season` exposes the season client separately so optional
 season requests do not pull their response handling into eager metadata imports.
-The shared root barrel retains its type only; Angular and TV consumers use the
-explicit entry for construction.
+Angular and TV consumers import the season client from that entry. The
+shared root barrel no longer re-exports its type.
 
 `@iptvnator/shared/tmdb/matcher` likewise exposes the pure confidence matcher
 without re-exporting its runtime functions from the eager shared/services
@@ -509,6 +580,17 @@ Packaged renderer reload recovery uses the pure
 validator separate from other navigation code; the navigation barrel
 re-exports the same API for route consumers. Recovery itself loads only for
 an actual restore request, never on ordinary startup.
+The `@iptvnator/services` barrel is on the initial path too, so services
+that only lazy routes or the lazy shell use have their own entries and are
+not re-exported from it: `@iptvnator/services/downloads`, `/recordings`,
+`/portal-status`, `/sports`, `/catalog-title-match`, `/cross-portal-similar`,
+`/sort`, `/xtream-connection-test`, `/xtream-connection-test-state`,
+`/stream-probe`, `/playlist-refresh`, `/playlist-delete-action`,
+`/android-shell-controls`, `/provider-catch-up`, `/translation-tick`,
+`/server-slow-start` and `/host-connectivity-reset`. Moving them took
+36,777 bytes off `renderer.initialBytes` (1,006,475 to 969,698). A new
+service that the root app does not inject at startup gets its own entry in
+`tsconfig.base.json` in place of a line in the barrel.
 A type-only import of a barrel uses `import type`, so it can never keep the
 barrel reachable. `renderer.initialBytes` in
 [performance journeys](performance-journeys.md) guards the result; to see why a

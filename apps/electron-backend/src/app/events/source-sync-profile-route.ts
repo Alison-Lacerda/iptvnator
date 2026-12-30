@@ -8,7 +8,7 @@ import type {
     SourceServerResponse,
 } from '@iptvnator/shared/interfaces';
 
-export const PROFILE_OPERATIONS = [
+const PROFILE_OPERATIONS = [
     'profiles-list',
     'profiles-set-enabled',
     'profiles-order',
@@ -21,7 +21,7 @@ export const PROFILE_OPERATIONS = [
 type ProfileOperation = (typeof PROFILE_OPERATIONS)[number];
 type ProfileBody = Record<string, unknown>;
 
-export function isProfileOperation(
+function isProfileOperation(
     operation: SourceServerRequest['operation']
 ): operation is ProfileOperation {
     return (PROFILE_OPERATIONS as readonly string[]).includes(operation);
@@ -110,8 +110,9 @@ export function isProfilePinRefusal(
     );
 }
 
-function validateProfileRequest(request: SourceServerRequest): void {
+function validateProfileRequestShape(request: SourceServerRequest): void {
     if (
+        request.categorySelection !== undefined ||
         request.source !== undefined ||
         request.history !== undefined ||
         request.favorite !== undefined ||
@@ -122,6 +123,10 @@ function validateProfileRequest(request: SourceServerRequest): void {
     ) {
         invalidRequest();
     }
+}
+
+function validateProfileRequest(request: SourceServerRequest): void {
+    validateProfileRequestShape(request);
     const needsId = [
         'profile-update',
         'profile-delete',

@@ -1,4 +1,4 @@
-import type { DownloadItem } from '@iptvnator/services';
+import type { DownloadItem } from '@iptvnator/services/downloads';
 import type {
     DownloadEpisodeMetadata,
     DownloadMetadataSnapshot,
@@ -151,11 +151,10 @@ function assertReadonlyViewModelTypes(
     }
 }
 
-describe('buildDownloadOfflineDetail', () => {
-    it('exposes source data through recursive readonly view-model types', () => {
-        expect(assertReadonlyViewModelTypes).toBeDefined();
-    });
+// The spec typecheck enforces the assignments above without mutating a fixture.
+void assertReadonlyViewModelTypes;
 
+describe('buildDownloadOfflineDetail', () => {
     it('resolves an available movie by its exact positive integer download id', () => {
         const movieSnapshot = snapshot('movie', 'Stored movie');
         const selected = download(7, {
@@ -193,7 +192,7 @@ describe('buildDownloadOfflineDetail', () => {
         1.5,
         Number.MAX_SAFE_INTEGER + 1,
         Number.POSITIVE_INFINITY,
-    ])('rejects the invalid download id %p', (downloadId) => {
+    ])('rejects the invalid download id %o', (downloadId) => {
         const downloads = deepFreeze([
             download(downloadId, {
                 contentType: 'vod',
@@ -348,7 +347,7 @@ describe('buildDownloadOfflineDetail', () => {
     });
 
     it.each([0, -1, 1.5, Number.MAX_SAFE_INTEGER + 1])(
-        'rejects an episode with the invalid explicit series id %p',
+        'rejects an episode with the invalid explicit series id %o',
         (seriesXtreamId) => {
             const invalid = download(20, { seriesXtreamId });
 

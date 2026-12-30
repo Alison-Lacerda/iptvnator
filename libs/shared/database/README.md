@@ -5,11 +5,8 @@ Shared database library for IPTVnator providing Drizzle ORM schema and connectio
 ## Usage
 
 ```typescript
-// Full access (electron-backend)
+// Connection
 import { getDatabase, initDatabase } from '@iptvnator/shared/database';
-
-// Read-only access (agent-backend)
-import { getReadOnlyDatabase } from '@iptvnator/shared/database';
 
 // Schema and types
 import { content, categories, playlists, type Content } from '@iptvnator/shared/database';
@@ -22,9 +19,10 @@ import { content, categories, playlists, type Content } from '@iptvnator/shared/
 - **Types**: `Playlist`, `Category`, `Content`, `RecentlyViewed`, `Favorite` (and `New*` variants)
 
 ### Connection (`connection.ts`)
-- `getDatabase(options?)` - Full read-write access
-- `getReadOnlyDatabase()` - Read-only access for agent queries
-- `initDatabase(options?)` - Initialize with custom options
+- `getDatabase(options?)` and `initDatabase(options?)` share one connection.
+  The first call opens it for reading and writing by default. Pass
+  `{ readonly: true }` on that first call for read-only access. Later calls
+  reuse the existing connection and cannot change its access mode.
 - A failed initialization does not stick: the attempt closes any handle it
   opened and is forgotten, so every caller of that attempt sees its rejection
   and the next `getDatabase()`/`initDatabase()` call opens the file again.
@@ -100,16 +98,85 @@ Electron selects a separate database when connected to a source server:
 The main process chooses this profile before opening a database or starting
 its worker. Disconnecting returns to the retained standalone database.
 
+## Desktop XMLTV cache
+
+The Electron parser worker moves the four guide tables to `epg-<id>.db`
+beside the selected profile's `iptvnator.db`. The main database retains
+manual bindings, playlists, history, favorites and settings. Its normal
+startup migrations still run first, including the legacy source backfill.
+A profile without a published cache continues to read its existing guide.
+
+`epg-cache-migration.ts` reserves a random file ID in `app_state` under
+`epg-cache:pending:v1`. A deferred transaction writes only to the new file,
+copying the guide rows, programme IDs, channel ownership and alias metadata
+before building indexes. The file also owns `epg_http_cache` for HTTP
+validators. A fresh file uses its rollback journal with FULL synchronization
+during the initial bulk copy to avoid writing the new archive twice. The
+version marker commits with the data. The worker verifies WAL mode on the
+guide file before switching the key to `epg-cache:v1` and clearing all four
+old tables in one catalogue transaction. The original remains authoritative
+until commit. Other catalogue writers may briefly wait during this handoff.
+The bulk copy uses an 8 MiB page cache to limit index sorting memory.
+The private catalogue connection keeps memory mapping off during cleanup
+because truncation visits the old archive's pages in a single pass.
+
+An incomplete legacy source backfill keeps the catalogue authoritative
+until startup retries it successfully. A failed copy rolls back. A failed
+switch can reuse the completed copy on retry. The worker reports progress
+while copying programmes in ID order and building indexes. A clear of one
+source or the whole guide discards an unpublished file before editing the
+catalogue, so cleanup does not require space for a second archive. The first move still needs room for the guide, its indexes,
+temporary sorting files and journals alongside the existing catalogue.
+Freed catalogue pages are reusable and can be reclaimed through Compact.
+
+Keep both database files together when moving a closed desktop profile.
+Playlist backups continue to omit guide data. If the cache file is missing,
+the next import recreates it. The programme reader uses a separate read-only
+connection with the catalogue attached for bindings and access checks. The
+writable catalogue connection never attaches the guide.
+
+The shared Node import writer and clear functions live in
+`@iptvnator/shared/epg-store`. They use a caller-supplied SQLite connection
+and the schema and timestamp helpers here. Desktop cache selection, migration
+and connection lifetime stay in Electron. See the [publication contract](../../../docs/architecture/m3u-playlist-module.md#xmltv-import-and-publication).
+
 ## Upgrade Compatibility And Migrations
+
+Xtream category selection uses nullable `categories.raw_category_id` and
+`content.raw_category_id` text columns. Upgrades leave both NULL because
+numeric IDs cannot recover leading zeros. On refresh the catalog records the
+exact provider ID for unambiguous rows. A change to a category's raw ID clears
+the retained content's evidence until a matching content refresh. Linked
+selection requires an exact match between the two IDs. Standalone reads keep
+the existing numeric IDs and saved visibility settings.
 
 Xtream Date added sorting uses a nullable `content.catalog_added` timestamp
 in milliseconds. Existing rows keep `content.added` for date ordering until the
 next catalog refresh. Newly imported undated rows store zero in `catalog_added`.
 
+Xtream movie and series rows keep the provider's genre text in nullable
+`content.genre` for the catalog genre bar. The additive migration leaves
+existing rows NULL until the next catalog refresh.
+
 Xtream startup refresh records the latest server order in nullable
 `categories.provider_order` so retained categories can keep their SQLite IDs.
 The additive migration leaves existing rows with NULL and reads them in
 insertion order.
+
+An Xtream refresh that merges into the saved rows records their order in
+nullable `content.provider_order` (0.27). The additive migration leaves every
+existing row with NULL, and readers order by `coalesce(provider_order, id)`,
+so an upgraded catalog lists as before until its first merge. The same
+release narrows the title index update triggers from `AFTER UPDATE ON content`
+to `AFTER UPDATE OF id, title ON content`: a position write then costs one
+integer on the row instead of a delete and an insert in the index (0.3 s
+instead of 5.5 s per 100,000 rows). `prepareContentTitleFts()` replaces a
+stored trigger without the column list at every startup, each in its own
+transaction, including the trigger of an index build that an older version
+started and this one resumes. An older build opened on such a database
+ignores the column and lists by row ID, so items a merge added appear last
+until that build refreshes the source, which replaces the rows; it keeps the
+narrow triggers, which are correct for its writes too.
 
 M3U automatic EPG import uses nullable `playlists.auto_import_epg`: NULL keeps
 the historical default-on behavior, and 0 records an import opt-out. It is

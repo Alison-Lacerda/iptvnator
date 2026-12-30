@@ -27,6 +27,15 @@ export interface WorkspaceCategoryViewItem {
      * genre); rendered through the pipe so a language switch re-labels it.
      */
     readonly labelKey?: string;
+    /**
+     * A row the app adds itself, not a provider category: it carries
+     * `category-all-row` instead of `category-item`.
+     */
+    readonly appRow?: boolean;
+    /** A count of the row itself, shown instead of `itemCounts`. */
+    readonly ownCount?: number;
+    /** `new`: the row of a source's new titles, marked apart from the rest. */
+    readonly accent?: 'new';
     readonly name?: string;
 }
 
@@ -115,7 +124,7 @@ export class WorkspaceContextCategoryViewComponent {
             // ID, while data-category-id can contain a provider ID that
             // coincides with a different row's SQLite ID.
             const selected = container.querySelector<HTMLElement>(
-                '.category-item[aria-current="true"]'
+                '.category-item[aria-current="true"], .category-all-row[aria-current="true"]'
             );
             if (!selected) {
                 return;

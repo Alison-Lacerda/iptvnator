@@ -39,11 +39,11 @@ import {
     CollectionScope,
     clearNavigationStateKeys,
     CollectionContentType,
-    isTypingInInput,
     LiveLayoutSidebarStateService,
     OPEN_LIVE_COLLECTION_ITEM_STATE_KEY,
     queryParamSignal,
     UnifiedCollectionItem,
+    isLiveSidebarShortcut,
 } from '@iptvnator/portal/shared/util';
 import {
     CollectionMode,
@@ -84,7 +84,7 @@ import { createCollectionScrollState } from './unified-collection-scroll';
 import { collectionSkeletonShowsEpg } from './unified-collection-skeleton';
 import { UnifiedCollectionDetailDirective } from './unified-collection-detail.directive';
 import { createFavoriteFoldersView } from '../favorite-channel-folders/favorite-folders-view';
-import { StateViewComponent } from '@iptvnator/ui/state';
+import { StandbyViewComponent, StateViewComponent } from '@iptvnator/ui/state';
 
 @Component({
     selector: 'app-unified-collection-page',
@@ -93,6 +93,7 @@ import { StateViewComponent } from '@iptvnator/ui/state';
     changeDetection: ChangeDetectionStrategy.OnPush,
     providers: [UnifiedCollectionDataService],
     imports: [
+        StandbyViewComponent,
         StateViewComponent,
         ChannelListSkeletonComponent,
         NgTemplateOutlet,
@@ -143,7 +144,7 @@ export class UnifiedCollectionPageComponent implements AfterContentInit {
 
     readonly isLoading = this.data.isLoading;
     readonly showInitialLoading = computed(
-        () => this.isLoading() || this.folderView.isLoading()
+        () => this.requests.loading() || this.folderView.isLoading()
     );
     readonly isReloading = this.data.isReloading;
     readonly showReloadIndicator = this.data.showReloadIndicator;
@@ -190,13 +191,15 @@ export class UnifiedCollectionPageComponent implements AfterContentInit {
     readonly showScopeSwitch = this.scopeState.switchVisible;
     readonly effectiveScope = this.scopeState.effective;
     private readonly requests = createCollectionRequests({
-        scope: this.effectiveScope,
+        scopeState: this.scopeState,
         playlistId: this.playlistId,
         portalType: this.portalType,
-        loaded: this.data.loadedRequest,
-        items: this.allItems,
+        mode: this.mode,
+        search: this.workspaceSearchTerm,
     });
     readonly scopedItems = this.requests.scopedItems;
+    readonly emptyPlaylist = this.requests.emptyPlaylist;
+    readonly otherFavorites = this.requests.otherFavorites;
     private readonly scrollState = createCollectionScrollState(
         this.hostElement
     );
@@ -210,14 +213,22 @@ export class UnifiedCollectionPageComponent implements AfterContentInit {
                 this.runtime.supportsProviderEpg,
         })
     );
-    private readonly mutationRequest = this.requests.mutation;
 
     protected readonly labels = createCollectionModeLabels(this.mode);
     readonly title = this.labels.title;
-    readonly clearButtonTooltipKey = this.labels.clearTooltipKey;
-    readonly emptyStateIcon = this.labels.emptyStateIcon;
     readonly emptyStateTitleKey = this.labels.emptyStateTitleKey;
-    readonly emptyStateBodyKey = this.labels.emptyStateBodyKey;
+    /**
+     * Nothing saved anywhere yet (no items, folders or search, and no
+     * narrower scope to widen): the page is one standby screen. The
+     * watched list (`alternateContent`) is checked before it.
+     */
+    readonly nothingSaved = computed(
+        () =>
+            !this.allItems().length &&
+            !this.folderView.folders().length &&
+            !this.workspaceSearchTerm() &&
+            !(this.showScopeToggle() && this.scope() === 'playlist')
+    );
 
     private readonly favoritesSort = createFavoritesSortState();
     readonly favSortMode = this.favoritesSort.mode;
@@ -229,6 +240,8 @@ export class UnifiedCollectionPageComponent implements AfterContentInit {
     readonly showSidebarToggle = computed(
         () =>
             !this.alternateContent() &&
+            !this.nothingSaved() &&
+            !this.emptyPlaylist() &&
             this.selectedContentType() === 'live' &&
             (this.hasLive() || this.enableFavoriteFolders())
     );
@@ -236,7 +249,7 @@ export class UnifiedCollectionPageComponent implements AfterContentInit {
     private readonly loadCurrentScope = setupCollectionLoad({
         mode: this.mode,
         request: this.requests.requested,
-        load: (params, options) => this.data.load(params, options),
+        load: this.requests.load,
         loadFolders: () => this.folderView.load(),
         onLoaded: (items) => {
             this.autoSelectContentType();
@@ -259,7 +272,7 @@ export class UnifiedCollectionPageComponent implements AfterContentInit {
         mode: this.mode,
         items: this.currentTypeItems,
         typeLabelKey: this.currentTypeLabelKey,
-        isPlaylistScope: () => this.mutationRequest().scope === 'playlist',
+        isPlaylistScope: () => this.requests.mutation().scope === 'playlist',
         data: this.data,
         dropCurrentType: () => this.dropCurrentContentType(),
         reload: () => this.loadCurrentScope(),
@@ -307,7 +320,7 @@ export class UnifiedCollectionPageComponent implements AfterContentInit {
             mode: this.mode,
             selectedContentType: this.selectedContentType,
             currentTypeItems: this.currentTypeItems,
-            labelKey: this.clearButtonTooltipKey,
+            labelKey: this.labels.clearTooltipKey,
             typeLabelKey: this.currentTypeLabelKey,
             run: () => this.clearAllCurrent(),
         });
@@ -352,13 +365,7 @@ export class UnifiedCollectionPageComponent implements AfterContentInit {
     handleSidebarShortcut(event: KeyboardEvent): void {
         if (
             this.showSidebarToggle() &&
-            (event.metaKey || event.ctrlKey) &&
-            event.key.toLowerCase() === 'b' &&
-            !isTypingInInput(event) &&
-            // Behind the workspace's phone context drawer the route content
-            // is inert; this document-level listener still fires, so it
-            // opts out itself instead of toggling an obscured rail.
-            !this.hostElement.nativeElement.closest('[inert]')
+            isLiveSidebarShortcut(event, this.hostElement.nativeElement)
         ) {
             event.preventDefault();
             this.toggleSidebar();
@@ -409,7 +416,7 @@ export class UnifiedCollectionPageComponent implements AfterContentInit {
     async onReorder(items: UnifiedCollectionItem[]): Promise<void> {
         await this.data.reorder(
             this.folderView.mergeReorderedItems(items),
-            this.mutationRequest()
+            this.requests.mutation()
         );
     }
 

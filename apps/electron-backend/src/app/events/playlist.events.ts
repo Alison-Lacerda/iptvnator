@@ -20,9 +20,11 @@ import {
     PlaylistRefreshCancelledResult,
     PlaylistRefreshEvent,
     PlaylistRefreshPayload,
+    PlaylistRefreshTextResult,
     summarizeAutoUpdateOutcomes,
 } from '@iptvnator/shared/interfaces';
 import { resolveWorkerRuntimeBootstrap } from '../workers/worker-runtime-paths';
+import { readProxyMode, readResolvedProxy } from '../services/proxy-config';
 import type {
     PlaylistRefreshWorkerMessage,
     PlaylistRefreshWorkerResponseMessage,
@@ -37,6 +39,7 @@ import {
 import { PlaylistWriteAuthorizer } from './playlist-write-authorization';
 import { createM3uImportPerformanceCapture } from './playlist-import-performance';
 import { isPerformanceCaptureEnabled } from '../services/debug-trace';
+import { handleBridgeInvoke } from './bridge-invoke-handler';
 
 const logger = createLogger('Playlists');
 
@@ -47,6 +50,9 @@ export default class PlaylistEvents {
 }
 
 const playlistWriteAuthorizer = new PlaylistWriteAuthorizer();
+
+/** A refreshed playlist, as text when the page asked for it. */
+type Outcome = Playlist | PlaylistRefreshTextResult;
 
 type ActivePlaylistRefresh = {
     cancel: () => Promise<void>;
@@ -67,6 +73,13 @@ function resolvePlaylistRefreshWorker(): Worker {
     return new Worker(pathToFileURL(bootstrap.workerPath), {
         workerData: {
             nativeModuleSearchPaths: bootstrap.nativeModuleSearchPaths,
+            // The worker cannot reach the proxy store (no safeStorage), so the
+            // resolved proxy and the mode are handed over at spawn (issue #153).
+            // The mode lets the worker force direct in `off` even when a
+            // HTTP(S)_PROXY environment variable is set and no manual proxy
+            // resolves (point 6).
+            manualProxy: readResolvedProxy() ?? undefined,
+            proxyMode: readProxyMode(),
         },
     });
 }
@@ -93,8 +106,9 @@ function createPlaylistRefreshError(error: {
     return workerError;
 }
 
-ipcMain.handle(
-    'fetch-playlist-by-url',
+handleBridgeInvoke(
+    ipcMain,
+    'fetchPlaylistByUrl',
     async (
         event,
         url,
@@ -124,8 +138,9 @@ ipcMain.handle(
     }
 );
 
-ipcMain.handle(
-    'update-playlist-from-file-path',
+handleBridgeInvoke(
+    ipcMain,
+    'updatePlaylistFromFilePath',
     async (event, filePath, title) => {
         try {
             return await fetchPlaylistFromFile(filePath, title);
@@ -136,7 +151,7 @@ ipcMain.handle(
     }
 );
 
-ipcMain.handle('open-playlist-from-file', async () => {
+handleBridgeInvoke(ipcMain, 'openPlaylistFromFile', async () => {
     const { canceled, filePaths } = await dialog.showOpenDialog({
         properties: ['openFile'],
         filters: [
@@ -158,12 +173,15 @@ ipcMain.handle('open-playlist-from-file', async () => {
         return await fetchPlaylistFromFile(filePath, title);
     } catch (error) {
         logger.error('Error reading or parsing the file:', error);
-        throw new Error('Failed to process the selected file.');
+        throw new Error('Failed to process the selected file.', {
+            cause: error,
+        });
     }
 });
 
-ipcMain.handle(
-    AUTO_UPDATE_PLAYLISTS,
+handleBridgeInvoke(
+    ipcMain,
+    'autoUpdatePlaylists',
     async (
         event,
         playlists: Playlist[],
@@ -188,7 +206,7 @@ ipcMain.handle(
     async (event, payload: PlaylistRefreshPayload) => {
         const worker = resolvePlaylistRefreshWorker();
 
-        return await new Promise<Playlist | PlaylistRefreshCancelledResult>(
+        return await new Promise<Outcome | PlaylistRefreshCancelledResult>(
             (resolve, reject) => {
                 let cleanupPromise: Promise<void> | null = null;
                 let lastPhase: PlaylistRefreshEvent['phase'] = payload.url
@@ -239,7 +257,7 @@ ipcMain.handle(
 
                 worker.on(
                     'message',
-                    async (message: PlaylistRefreshWorkerMessage<Playlist>) => {
+                    async (message: PlaylistRefreshWorkerMessage<Outcome>) => {
                         if (settled) {
                             return;
                         }
@@ -265,7 +283,7 @@ ipcMain.handle(
                         await cleanup();
 
                         const response =
-                            message as PlaylistRefreshWorkerResponseMessage<Playlist>;
+                            message as PlaylistRefreshWorkerResponseMessage<Outcome>;
                         if (response.success && response.result) {
                             resolve(response.result);
                             return;
@@ -325,26 +343,30 @@ ipcMain.handle(
     }
 );
 
-ipcMain.handle('save-file-dialog', async (event, defaultPath, filters) => {
-    try {
-        const { canceled, filePath } = await dialog.showSaveDialog({
-            defaultPath,
-            filters: filters || [{ name: 'All Files', extensions: ['*'] }],
-        });
+handleBridgeInvoke(
+    ipcMain,
+    'saveFileDialog',
+    async (event, defaultPath, filters) => {
+        try {
+            const { canceled, filePath } = await dialog.showSaveDialog({
+                defaultPath,
+                filters: filters || [{ name: 'All Files', extensions: ['*'] }],
+            });
 
-        if (canceled || !filePath) {
-            return null;
+            if (canceled || !filePath) {
+                return null;
+            }
+
+            playlistWriteAuthorizer.authorize(event.sender.id, filePath);
+            return filePath;
+        } catch (error) {
+            logger.error('Error showing save dialog:', error);
+            throw error;
         }
-
-        playlistWriteAuthorizer.authorize(event.sender.id, filePath);
-        return filePath;
-    } catch (error) {
-        logger.error('Error showing save dialog:', error);
-        throw error;
     }
-});
+);
 
-ipcMain.handle('write-file', async (event, filePath, content) => {
+handleBridgeInvoke(ipcMain, 'writeFile', async (event, filePath, content) => {
     let normalizedPath: string;
     try {
         normalizedPath = playlistWriteAuthorizer.consume(

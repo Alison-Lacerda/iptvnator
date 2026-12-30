@@ -80,7 +80,52 @@ keeps the public request ID in its history entry so a refresh can resume the
 pending request. The TV keeps the claim secret needed to retrieve its device
 credential.
 
+In **Paired devices**, **Revoke all paired devices** cancels invitations,
+pending approvals and existing device access across all connection modes.
+Hosting continues. **Reset connection setup** also stops the server, disables
+automatic startup and clears the local access code, phone approval password,
+saved network settings and local connector credential. The library, profiles
+and server identity stay in place. The reset does not delete the remote tunnel.
+
+The desktop stops the worker and any pending sign-in before resetting the
+connection. It clears credentials inside a SQLite transaction and keeps a
+`.connection-reset-pending` directory in the hosted data directory until file
+and settings cleanup and the transaction commit finish. A failed cleanup
+rolls back database changes, but files already removed cannot be restored.
+If setup is interrupted, correct any file access problem and choose **Reset
+connection setup** again. Hosting stays off until the retry succeeds, including
+after restarting the desktop app.
+
 ### Cloudflare Tunnel
+
+Under **Settings → Connectivity**, select **Cloudflare Tunnel**. Builds
+without the browser setup CLI open the manual form directly. In other
+builds, choose **Use advanced/manual setup** to open that form.
+With **Use my own Cloudflare connector**, run the connector on the same
+computer and keep its token outside IPTVnator. For a bundled connector,
+paste its token or a supported `cloudflared service install` or
+`cloudflared tunnel run --token` command. The app extracts the token and
+never executes the pasted command. Confirm that Access protects the hostname.
+
+On builds that include the setup CLI, **Sign in to Cloudflare** lets you
+select an existing remotely managed tunnel. On Linux this requires
+`secret-tool` in a system directory and a working Secret Service in your
+desktop session. If the helper is missing, use the manual form. The wizard
+reads all pages of accounts, tunnels and Access applications before offering
+choices. Each list supports up to 1,000 entries. For longer lists use manual
+setup. The temporary session reads account and Access configuration and
+requests cloudflared write permission
+to [retrieve the tunnel token](https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/configure-tunnels/remote-tunnel-permissions/).
+IPTVnator does not provision resources. Check the hostname before starting.
+The app checks the selected route again, closes the temporary CLI profile
+and then starts hosting. The sign-in expires after ten minutes. If a
+cleanup error appears, check the instructions before retrying.
+
+For the bundled connector the desktop waits for a complete console or JSON
+record announcing the metrics port on `127.0.0.1` from its own process.
+Until that announcement, the connector shows as starting. A successful
+local `/ready` probe requires HTTP 200. A failed probe reports an error.
+This local check is separate from verifying the public Access route.
 
 Publish an HTTP upstream of `http://127.0.0.1:4335` and preserve the public Host header. Cloudflare provides the public TLS endpoint. Existing saved configurations with origin certificates continue to use TLS. Enter the public HTTPS origin, Zero Trust
 team name and Access application AUD tag in IPTVnator.
@@ -89,7 +134,8 @@ Protect the public hostname with Access and enable Managed OAuth with dynamic
 client registration. Add the exact redirect
 `org.tvshell.iptvnator://oauth/callback` to the allowed URIs. Configure the
 Access policy for the intended viewers. The origin verifies Cloudflare's
-signed application assertion on each tunnel request. The browser web player uses
+signed application assertion on protected requests. The only optional public
+pairing paths are described below. The browser web player uses
 its Access session. Android opens **Sign in with Cloudflare Access** from the
 in-app QR scan and uses the returned OAuth session for its bundled player.
 While the browser is open, Android keeps one pending sign-in in its encrypted
@@ -117,12 +163,68 @@ Cloudflare device. Its Android **Pair a device** action creates a short-lived,
 single-use QR. The recipient still signs in through Access. Removing permission
 or revoking the issuing device invalidates its outstanding invitations.
 
+#### Optional TV approval through Cloudflare
+
+A new TV has no Access session. With only the hostname-wide policy, Access
+challenges its first request before it reaches IPTVnator. If you want TV
+approval, keep the hostname protected and add two more specific
+[Access application paths](https://developers.cloudflare.com/cloudflare-one/access-controls/policies/app-paths/)
+on the same host. Apply the [Bypass policy](https://developers.cloudflare.com/cloudflare-one/access-controls/policies/)
+only to these two paths, without wildcards.
+
+- `/api/v1/device-pairing/tv-oauth/start` creates a short-lived request.
+- `/api/v1/device-pairing/tv-oauth/claim` checks the TV's private proof.
+
+These two paths accept unauthenticated POSTs. Anyone who can reach the host
+can request a pairing code. Keep the parent path, `/approve-tv`, its script,
+the callback, approval and all library routes behind Access. For a webOS
+client, let [CORS preflight requests reach the origin](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/authorization-cookie/cors/)
+so the host checks the requesting origin and method. The real API requests
+still require Access and device registration.
+
+If the tunnel connector also enforces Access, a separate pair of exact
+ingress rules for the two paths must precede its protected host rule. Keep
+the same upstream, Host header and certificate verification. Leave Access
+validation enabled on the host rule. For clients that return to HTTPS, add
+the exact redirect `https://library.example.test/api/v1/device-pairing/tv-oauth/callback`
+with your own hostname to the Managed OAuth allowlist. Android uses the
+native redirect above. IPTVnator does not change these settings. A green
+public route check alone does not confirm TV pairing is configured.
+
+For a TV that offers phone approval, scan its QR on a phone paired with
+the same library. The approval link carries a short-lived request ID. The
+phone gets the sign-in URL from its paired server and asks for confirmation.
+The TV keeps the private claim proof and the PKCE verifier. Only the matching
+proof can collect the authorization code and invitation, once, after approval
+and sign-in. Removing the phone's approval permission also cancels pending
+handoffs it approved. The server discards pending requests on restart.
+
+#### Connector and route status
+
 Desktop builds with `IPTVNATOR_BUNDLE_CLOUDFLARED=1` include the connector.
-Managed mode starts it after the TLS listener and stores the connector token
+Native Windows x64, macOS x64/arm64, and glibc Linux x64/arm64 builds with this
+flag also include the pinned browser-setup CLI and its Node runtime. The
+packaging hook checks the official Node distribution digest and restores the
+locked npm graph without lifecycle scripts or Cloudflare sign-in. Cross-platform
+or unsupported builds retain Advanced setup; no runtime downloads are needed.
+Managed mode starts the connector after the local listener and stores its token
 using OS-backed encryption. Worker, connector and public Access route status
 are shown separately. **Pair a device** stays visible while the public route
 check verifies the OAuth challenge. The button becomes available when the
-challenge is detected.
+challenge is detected and the managed connector, if selected, reports an active
+edge connection. If the connector exits, retry with its saved credential
+without restarting the local library. A successful public route test shows
+that Access responded. Check sign-in separately in a browser.
+
+**Settings > Connectivity** reads the server and connector status every three
+seconds, and the device list every two seconds while the list or a Cloudflare
+invitation is open. In Cloudflare mode each server status read also starts the
+public route check, unless one is already running. A hidden window skips these
+reads; the first status read, which fills the form, and the local invitation
+expiry check still run. The section reads once as soon as the window is visible
+again. `localStorage['settings:hosted-hidden-poll-pause'] = 'off'` restores
+reads in a hidden window (remove by 0.29.0).
+
 The hosted web player leaves Cloudflare authorization and discovery paths to
 the edge. Android requests an isolated browser session for sign-in and bypasses
 older service workers when opening the same-origin authorization endpoint.
@@ -185,14 +287,13 @@ The renderer warms the M3U player route and the configured web engine after the
 first route settles and a saved source is available. An empty workspace waits
 for a source. Each web engine also loads on demand when playback needs it.
 The PWA service worker can fetch the same assets independently for offline use.
-To restore eager loading in Electron, PWA or the Android shell, set
-`localStorage.setItem('iptvnator.eagerPlayerLoading', '1')` in that runtime's
-developer console and reload. Bootstrap then waits for the player route and all
-web engines before rendering Angular. Remove the key and reload to restore the
-default. Blocked storage leaves the default enabled. This temporary rollback is
-introduced for 0.25 and must be removed by 0.27 (within two releases).
 
 ## Service Worker Build
+
+The hosted pairing pages and the TV OAuth callback are server routes.
+Keep `/approve-tv` and `/api/v1/device-pairing/tv-oauth/callback` outside
+Angular service worker navigation so an installed PWA does not serve the
+player in place of the approval page or consume the browser callback.
 
 Use the PWA build configuration for browser deployments:
 
@@ -250,7 +351,9 @@ current status and update action. Unrecoverable cache errors keep the recovery
 notice visible and request a reload without claiming a new version is ready.
 Notifications use the normal translation pipeline;
 the English fallback dictionary is prefetched with the app shell so a first
-offline reload retains readable recovery controls. Electron uses its desktop
+offline reload retains readable recovery controls. The app shell also caches
+the offline profile picker illustration so it appears even on the first
+offline visit. Other mascot images load on demand. Electron uses its desktop
 updater, and the Android TV Shell updates the web bundle with its APK. Both
 runtimes disable the browser updater. The Android shell applies this in Touch and
 TV layouts, including when it opens a hosted library. A hosted library opened
@@ -260,8 +363,8 @@ Docker serves `/ngsw.json` and `/ngsw-worker.js` without HTTP caching or the
 SPA fallback. A missing manifest returns 503 so a temporary deployment
 problem preserves Angular's existing worker and cache.
 
-Angular service worker 22.2.2 is pinned with
-`patches/@angular__service-worker@22.2.2.patch`. A failed candidate download
+Angular service worker 22.3.4 is pinned with
+`patches/@angular__service-worker@22.3.4.patch`. A failed candidate download
 previously moved the driver to `EXISTING_CLIENTS_ONLY`, making a subsequent
 offline navigation return an empty 504 even though the installed version was
 healthy. The patch retains the previous driver state after a failed candidate;
@@ -361,7 +464,10 @@ storage: 'server' | 'none', auth: 'none' | 'token' }`
   M3U bodies; collection `ETag` and conditional `304` reads
 - `GET /v1/sources/:id`: complete definition, including uploaded M3U text
 - `PUT /v1/sources/:id`: create with `If-None-Match: *`; matching source
-  fingerprints return the existing source and its ID
+  fingerprints return the existing source and its ID. M3U URL imports preserve
+  path slashes and fragments. Clients reject an older server's remap to a
+  different M3U URL before merging local activity. Persisted activity
+  fingerprints retain their original format.
 - `PATCH|DELETE /v1/sources/:id`: require the current `If-Match` revision;
   stale edits return `412`, missing revisions `428`
 - `DELETE /v1/sources`: requires the collection revision
@@ -481,12 +587,31 @@ Rechecking the selected endpoint keeps its saved token when the password field
 is empty. Renewing credentials for the same endpoint and instance does not
 reload either client. Switching an endpoint or server instance still requires
 the native profile restart; disconnecting returns to the retained local profile.
-Disconnecting saves the last confirmed server address for an explicit
-**Reconnect**. Startup stays in the local library until the user reconnects.
-**Forget server** removes the saved address and credential without enabling
-automatic discovery. The browser can still clear the address if it denies
-access to tab storage. Reconnect verifies the server instance before reusing a
-token. A replacement server requires a new token or a fresh connection.
+In the desktop and browser **Connection on this device** list, **Add server**
+verifies and saves a library without activating it. **Connect** also selects it.
+**Edit** keeps the current selection, restarting only for a changed active endpoint.
+**Use local library** disables automatic discovery and retains all saved servers.
+**Remove** forgets the device record and its credential. Removing the active
+server explicitly confirms the return to local. No source deletion is sent.
+Android pairing and the legacy recovery form keep their own controls.
+
+A pre-existing selected or disconnected server is included without a startup
+migration. Electron keeps the selected or last disconnected record at the root
+of `source-server.json` and other disconnected records in `others`, with tokens
+protected individually. The browser stores names and identities in
+`iptvnator:source-libraries` and continues using the original active and
+disabled keys. This fork keeps manual tokens across tabs and browser restarts,
+separate from the library list and scoped to the API address and instance.
+Credentials are reused only
+for the same API base after an anonymous instance check. Selection also requires
+a valid source inventory. A failed attempt leaves the previous selection intact.
+
+Opening the list probes inactive servers read-only for their source counts.
+The selected server uses the synchronized source IDs. Standalone counts come
+from IndexedDB or the worker's read-only SQLite count. These totals include
+M3U, Stalker and Xtream definitions. Failed checks show an unknown count.
+Device storage, remote storage and shared caches do not give a reliable
+per-library size. Import remains a separate preview and confirmation.
 Connection and activity status share a compact summary with timestamps formatted
 in the selected UI language.
 The form validates full HTTP(S) app addresses before either runtime is called;
@@ -540,7 +665,7 @@ identity error keeps its recovery controls visible. The status panel uses
 **Retry connection** as a secondary action and offers an icon-only dismiss
 action for a cached outage. During an outage that blocks startup, retry is
 the primary action. For rejected credentials, the primary action opens
-Server settings. Disconnect in Server settings uses the destructive tint. A successful projection
+Server settings. Removing a saved server uses the destructive tint. A successful projection
 publishes its inventory change to refresh mounted views. Its collection
 revision advances only after the local
 initialization receipt is persisted, so a failed write retries the inventory
@@ -562,6 +687,11 @@ transaction. Profile-local markers block projection writes until cleanup has
 finished; conditional retry markers cannot remove a newer revision. Existing
 unconditional cleanup markers remain compatible. Ordinary HTTP 304 polls do
 not read the cached payloads. Inventory reconciliation loads lazily.
+`SourceSyncService.inventory` keeps the ID, title and provider-login flag of
+each accepted source in memory, never its connection. It is `null` before the
+first accepted inventory (including an offline start) and between a mutation
+accepted from this window and the next successful refresh; callers then read the
+stored rows.
 Browser cleanup operations also claim one profile-wide owner across tabs,
 including without Web Locks. A separate empty IndexedDB database grants
 ownership only to a version upgrader; its open connection blocks the next
@@ -683,8 +813,10 @@ sessions still apply. Synchronization does not proxy desktop media through NAS.
 Uploaded M3U shares the playlist text, not media files referenced by it. Streams
 and relative paths must remain reachable from the receiving runtime.
 
-Browser access tokens live in sessionStorage for that tab and survive a
-disconnect and reload in the same tab. Electron encrypts
+Manual browser access tokens live in localStorage with a sessionStorage
+fallback. Saving a replacement updates both stores. Removing a library
+clears its credential. Use a trusted browser profile on a private device.
+Electron encrypts
 tokens with OS-protected `safeStorage` when available; Linux `basic_text` is
 not treated as protected storage. Otherwise the token lasts for the process
 and must be entered again after restart. Electron exposes saved connection
@@ -733,6 +865,83 @@ MPV and VLC preload launch methods (`openInMpv` and `openInVlc`), and
 `supportsExternalPlayerPathSettings` requires the path-setting methods
 (`setMpvPlayerPath` and `setVlcPlayerPath`); a partial Electron bridge must not
 expose desktop-only actions in the PWA/shared UI.
+
+## Optional stored Xtream catalogue API
+
+See [server category selection](category-selection.md) for the authenticated
+preference resource and scoped catalogue queries. A server with this feature
+filters ordinary requests by the shared Default selection when no scope is
+specified. Exact-ID artwork lookups remain independent of visibility settings.
+
+A backend with server storage advertises `xtream-catalogue-v1` in
+`GET /v1/instance`. Existing clients are unchanged, and a stateless proxy does
+not advertise the capability. The optional `GET /v1/playlists/:id/catalog`
+requires the same server access policy as the library and the exact verified
+`x-iptvnator-instance-id` and an exact `If-Match` playlist ETag obtained from
+`GET /v1/playlists/:id`. Wildcards and lists are not accepted. The server checks
+that monotonic source generation before and after querying, returning it as
+`sourceEtag`; source edits that revert the same credentials cannot publish
+under an older generation. It accepts a stored Xtream source ID only, never a
+caller-supplied provider URL or credentials. The validated provider HTTP transport
+and host circuit breaker enforce the present network policy and response limits.
+
+The query accepts `kind` (`movie`, `series`, `live`), `sort` (`recent`, `title`,
+`provider`), zero-based `page`, `limit` (default 40, maximum 100), `category`, `q`
+(up to 200 characters) and explicit `refresh=1`. Query terms are bounded,
+parameterized Unicode FTS5 token-prefix matches (case/diacritic insensitive);
+metadata and category filters never become SQL. Recency and title-rank indexes
+serve sorted unfiltered pages without re-sorting the full list. A page contains slim display rows,
+total, page, limit, categories and a revision shared by pages of the same index.
+Direct playback URLs, provider credentials and unrelated detail fields are not
+part of the page. Playback and details continue through existing provider paths.
+
+Indexes are process-local, not persisted catalogue migrations. A source's
+existing incarnation plus exact connection fingerprint fences cache reuse;
+repoint/deletion/recreation or credentials changing during a download cannot
+publish the old index. Concurrent requests for the same generation share a
+bounded build, and a superseding request aborts the previous fetch or index
+worker. A cold build fetches one title list and one category list, sends bounded
+scalar batches to a short-lived worker, and transfers the in-memory SQLite
+index back. The server publishes it only after the worker exits and its source
+generation is rechecked.
+No catalogue file or credentials are written to temporary storage; title sort
+and index creation do not block the backend request thread. The hosted desktop
+package includes the worker as an unpacked CommonJS resource alongside its
+already-unpacked native SQLite module. At most two builds
+run at once (including worker cancellation); each worker has a 512 MiB JS heap
+limit;
+indexes cap rows at 500,000, category rows at 10,000 and SQLite pages at 128 MiB
+per index. The retained cache is LRU, at most six indexes and 256 MiB total.
+The validated transport independently bounds each upstream response. Successful
+indexes expire after six hours, and an explicit refresh can update sooner. A
+failed refresh may return the last exact-source index with `stale: true`, never
+another account's data. A disconnected request does not cancel a shared build;
+it has a bounded deadline and other requests can still use its index. The TV
+client's opt-in browsing mode is separate from this backend API.
+
+With authenticated server storage, `xtream-linked-provider-meta-v1` adds
+`GET /v1/playlists/:id/provider-meta`. Callers supply the instance header,
+an exact source ETag in `If-Match` and an allowed Xtream action. Movie and
+series details and short guides take one positive numeric `mediaId`.
+The guide limit is 12. Category actions take no ID. The server resolves the
+stored account, checks authorization and source revision again after the
+provider responds, and limits the JSON reply to 16 MiB. It filters credential
+fields and signed metadata URLs. A signed direct playback address is allowed
+only on the requested movie record with a matching stream ID.
+
+The separate `xtream-catalogue-fenced-v1` capability indicates that the
+catalogue endpoint rechecks device access and source revision after indexing
+and before releasing a page. An Access deployment with enrolled devices
+requires an active device at both checks. The legacy Access listener still
+supports verified browser requests without a device token.
+
+Servers advertising `xtream-catalogue-warm-artwork-v1` also accept
+`cacheOnly=1` with an exact `ids` list, page zero and a limit covering all IDs.
+Search, category filters and refresh are incompatible with this option.
+The usual device and source checks apply. Missing or expired indexes
+return `uncached: true`, `lookup: true`, revision zero and an empty page
+without starting or waiting for a full provider fetch. Item availability
+remains unknown in that response.
 
 ## Server Storage Mode
 
@@ -995,10 +1204,10 @@ these limitations explicit in UI, troubleshooting, and release notes:
   not wait for provider EPG; the guide hydrates afterwards under the current
   selection's ownership. Collection and dashboard guides use source- and
   playlist-scoped channel keys, and failed background Stalker EPG requests
-  remain silent in both runtimes. Xtream catch-up from the EPG panel
-  is desktop-only for now (`supportsProviderCatchUp`); the PWA timeline shows
-  past programmes without archive actions until a manual check shows that the
-  browser players play the provider's archive URL.
+  remain silent in both runtimes. [Xtream catch-up](xtream-portal-compatibility.md#provider-epg)
+  is experimental on the web. `ProviderCatchUpService` checks the saved
+  `webXtreamCatchUp` setting (off by default) separately from Electron's
+  native capability. Enabling it leaves download support unchanged.
 - The PWA does not use the Electron SQLite database or DB worker. Playlist
   metadata uses `PlaylistsService` with IndexedDB (a profile-specific local
   projection when connected to a source server); Xtream
@@ -1029,6 +1238,16 @@ logs, as they act as playback credentials. Capabilities expire after 30
 minutes idle or 12 hours total. They and the bounded HLS cache live in memory.
 The media proxy verifies each redirect and playlist target and restricts a
 public source to public addresses, including when LAN sources are enabled.
+
+The media request keeps the client's User-Agent when the source has no
+override. Cookies, browser authorization and the page referrer stay private.
+The browser checks the effective playback path for format recovery. On its
+own proxy it uses the latest video response status when available, otherwise
+it can read a bounded prefix once per playback path after a pause. After a
+VOD has played, HTTP 404 or 410 can renew its temporary link at the last
+position. The same status can also come from a missing provider file, so
+the player allows just one automatic renewal per session until the user
+retries. HTTP 401 and 403 remain visible for a manual retry.
 
 ### Provider networking
 
@@ -1193,13 +1412,22 @@ Default runtime values:
 better-sqlite3 is a native addon, so the Dockerfile builds it in a separate
 `native` stage that is not pinned to `$BUILDPLATFORM`; multi-arch builds
 produce it for each target platform. nginx raises `client_max_body_size` to
-64 MB for `/api/` and gzips JSON responses.
+64 MB for `/api/` and gzips JSON responses. Static text files (HTML, JavaScript,
+CSS, JSON, SVG) of 1 KB and more are gzipped too; the service worker hashes the
+decoded content, so its precache checks are unaffected.
 
 The bundled nginx uses a 300-second read timeout for `/api/parse` and 120
 seconds for other API routes. The playlist route sends its first response bytes
 after the provider download and parsing finish. The backend allows up to 120
 seconds of provider inactivity per HTTP hop, so the proxy needs room for the
 rest of the transfer and parsing.
+
+The bundled nginx (also `docker/tv/nginx.conf`) writes no access log and sends
+only `crit` and worse errors to `/dev/stderr`: `/api/xtream` carries the provider
+login in its query string, nginx prints the request line with every
+request-bound error, and nothing rotates files in the container. Configuration
+and bind errors still reach the container log. A `crit` error bound to a request,
+such as a full disk while buffering, still includes its URL.
 
 When hosting behind another domain, set `CLIENT_URL` to the browser origin and
 keep `BACKEND_URL=/api` unless the reverse proxy exposes the backend elsewhere.
@@ -1423,10 +1651,27 @@ pass with nothing to send is silent. The client's `changed` callback, and with
 it the summary reload and local invalidation, therefore fires only when a
 refresh applied an entry (including one committed before a later page of the
 same pull failed), a delivery was attempted or a source was retired — never
-once per poll. Because a window no longer re-announces on every poll, the
+once per poll. The favorites, history and activity polls and the activity
+summary take their source IDs from `SourceSyncService.inventory` instead of
+`getAllPlaylists()`, which in a browser deserializes every playlist with its
+channels (`localStorage['sync-poll:source-list'] = 'off'` restores that read;
+temporary, removed within two releases). Favorites and history read it after
+their own `sources.refresh()`. Activity does not refresh sources, so a source
+that a sibling tab added or deleted reaches it with this window's next inventory
+refresh: up to 5 seconds with favorites or history sync on, up to 15 otherwise.
+Imports, parked queues and the opt-out mirror still read the stored rows.
+Because a window no longer re-announces on every poll, the
 local invalidation is also posted on a same-origin `BroadcastChannel`, so
 sibling tabs sharing the store reload their views; a receiving tab dispatches
 it locally and never re-posts it.
+The favorites refresh follows the same contract with its own skip rule: it reads
+the source's local rows once, on the first listed entry, and calls `mutate` only
+when mirroring the server entry would change the record. It compares whole
+records, not revisions: an edit made while opted out keeps the server revision
+and must still be replaced once favorites sync is on again. Consent and source
+incarnation are rechecked after that read and for every entry, including the
+skipped ones, and a write recomputes the record inside `mutate`, so a stale
+snapshot never decides what is stored.
 Consumers remove their listeners on destruction; catalog reads reject superseded
 responses and rows belonging to a cleared playlist.
 
@@ -1592,10 +1837,14 @@ action; a transport outage creates a durable local namespace until verification.
 Recheck before each shared/local write, archive save,
 order update and final publication; enabling sync never authorizes an earlier
 local action. Playlist and Xtream adapters share this ownership guard.
-M3U projections reuse one URL/hash index per source revision, update timestamp,
-count and incarnation, including cloned payloads read from storage. Unversioned
-legacy rows also require the same catalog array. Concurrent reads share one build;
-failed builds are retried and a new version replaces the old index.
+The favorites and history adapters each keep one URL/hash index per source
+(`m3u-channel-url-index.ts`) and reuse it only when the row's channel URLs match
+the indexed ones in number and order. Row metadata never decides that: on desktop
+a full playlist row carries `sourceSyncRevision` and an inventory row does not, and
+channels can change under an unchanged revision, date and count. The index stores
+channel positions, so URLs, names and logos always come from the projected row;
+the last channel with a duplicate URL wins. Concurrent reads of the same URLs
+share one build, and failed builds are retried.
 Server favorite authorization reads payload-free source metadata. Text-M3U sources
 read the full payload only to establish a missing lifecycle context; source writes
 retire changed identities inside their existing transaction, including A → B → A.
@@ -1648,6 +1897,11 @@ refresh or manual import can proceed.
 Allocation and verification update the shared context
 cache inside a short IndexedDB read/write transaction, rechecking it after acquiring
 the transaction so concurrent renderers cannot allocate competing namespaces.
+The transaction does not order `localStorage`, whose writes reach other tabs a
+moment later. Each change of the contexts therefore takes the next revision,
+stored with the lock and, after the contexts, in `localStorage`
+(`<contexts key>:revision`). A tab that holds the lock but does not see its
+revision yet releases it and retries, for up to one second.
 Network requests stay outside this critical section; Web Locks are not required.
 A known source replacement retires this mapping and leaves its old queue parked;
 profile and consent changes keep their existing fences. Access/source refusals and
@@ -1859,7 +2113,11 @@ Projection filters locked categories first; archival import stays complete.
 History refresh first reuses the source service to verify transport after startup
 or an outage. Verified contexts are persisted in canonical source-ID order, so
 unchanged polling cannot trigger reciprocal storage-event refreshes between tabs
-with different context insertion orders. History invalidation reuses the
+with different context insertion orders. An idle history poll does not write: it
+reads the stored record and commits only when the record is missing or the server
+state is not older and differs from the stored base. Consent, profile and source
+incarnation are rechecked after that read, and a commit decides again on the
+record it replaces, so queued and local work survives. History invalidation reuses the
 collection page's guarded reload, retaining nested detail/player ownership.
 Mixed-runtime tests are in `history-sync.e2e.ts` and `history-provider-sync.e2e.ts`
 under the isolated source-sync Playwright configuration. Protocol, real multi-tab

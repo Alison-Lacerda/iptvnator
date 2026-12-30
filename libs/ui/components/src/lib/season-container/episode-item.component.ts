@@ -16,6 +16,7 @@ import {
     getPortalPlaybackProgressPercent,
     isPortalPlaybackInProgress,
     isPortalPlaybackWatched,
+    streamQualityLabel,
 } from '@iptvnator/portal/shared/util';
 import {
     PlaybackPositionData,
@@ -119,6 +120,11 @@ export class EpisodeItemComponent {
         episodeTimeLabel(this.info(), this.position())
     );
 
+    /** "4K · HEVC", only when the provider states the picture size. */
+    readonly qualityLabel = computed(() =>
+        streamQualityLabel(this.info()?.video)
+    );
+
     readonly displayNumber = computed(
         () => this.numberLabel() ?? String(this.episode().episode_num)
     );
@@ -141,9 +147,16 @@ export class EpisodeItemComponent {
         this.failedStill.set(url);
     }
 
-    play(): void {
-        if (!this.launching()) {
-            this.played.emit();
+    play(event: MouseEvent): void {
+        if (this.launching()) return;
+        // A pointer click must not leave Space reactivating the episode.
+        // Keyboard and remote activations have a zero click count.
+        if (
+            event.detail > 0 &&
+            event.currentTarget instanceof HTMLButtonElement
+        ) {
+            event.currentTarget.blur();
         }
+        this.played.emit();
     }
 }

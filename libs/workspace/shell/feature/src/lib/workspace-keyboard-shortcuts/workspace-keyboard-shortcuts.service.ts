@@ -5,11 +5,18 @@ import { MatDialog, MatDialogRef } from '@angular/material/dialog';
 import {
     getKeyboardShortcutGroups,
     isKeyboardShortcutHelpTrigger,
+    isMiniPlayerShortcut,
     isTypingInInput,
     isWorkspaceBackShortcut,
     resolveZoomShortcutAction,
 } from '@iptvnator/portal/shared/util';
 import { RuntimeCapabilitiesService } from '@iptvnator/services';
+import {
+    canReturnToMiniPlayerPage,
+    MiniPlayerService,
+    type MiniPlayerAction,
+} from '@iptvnator/ui/playback/mini-player';
+import { Router } from '@angular/router';
 import {
     WorkspaceBackGestureResult,
     WorkspaceBackGesturesService,
@@ -21,7 +28,7 @@ import type {
 import { WorkspaceShellContextDrawerService } from '@iptvnator/workspace/shell/util';
 
 @Injectable()
-export class WorkspaceKeyboardShortcutsService {
+export class WorkspaceKeyboardShortcutsService implements MiniPlayerAction {
     private readonly dialog = inject(MatDialog);
     private readonly destroyRef = inject(DestroyRef);
     private readonly runtime = inject(RuntimeCapabilitiesService);
@@ -34,6 +41,8 @@ export class WorkspaceKeyboardShortcutsService {
         }
     );
     private readonly backGestures = inject(WorkspaceBackGesturesService);
+    private readonly miniPlayer = inject(MiniPlayerService);
+    private readonly router = inject(Router);
     private readonly onDocumentKeydown = (event: KeyboardEvent): void =>
         this.handleKeydown(event);
     private readonly onDocumentKeydownCapture = (event: KeyboardEvent): void =>
@@ -99,14 +108,14 @@ export class WorkspaceKeyboardShortcutsService {
             WorkspaceKeyboardShortcutsDialogData
         >(WorkspaceKeyboardShortcutsDialogComponent, {
             ...dialogSize('lg'),
-            autoFocus: 'first-tabbable',
+            // The dialog itself, not its only tab stop: that one is the whole
+            // body, and opening by key would frame it with the focus ring.
+            autoFocus: 'dialog',
             data: {
                 groups: getKeyboardShortcutGroups({
                     isMac: platform === 'mac',
                     isElectron: this.runtime.isElectron,
                 }),
-                platformIcon:
-                    platform === 'mac' ? 'laptop_mac' : 'desktop_windows',
                 platformLabelKey:
                     platform === 'mac'
                         ? 'WORKSPACE.SHORTCUTS.PLATFORM.MAC'
@@ -128,6 +137,10 @@ export class WorkspaceKeyboardShortcutsService {
             this.handleWindowFullscreenToggle(event) ||
             this.handleZoomShortcut(event)
         ) {
+            return;
+        }
+
+        if (this.handleMiniPlayerShortcut(event)) {
             return;
         }
 
@@ -182,6 +195,66 @@ export class WorkspaceKeyboardShortcutsService {
         if (result === 'back') {
             event.stopPropagation();
         }
+    }
+
+    /**
+     * `I` moves playback between the page and the mini player. With
+     * the window open it goes back to the page. On a page whose player has
+     * a playing stream it leaves the page the way the header's Back does, which is
+     * what hands the stream over, or for the dashboard where the page has no
+     * Back. Nothing happens while a dialog, a menu or a fullscreen player
+     * is up, while typing, or when another handler took the key.
+     */
+    private handleMiniPlayerShortcut(event: KeyboardEvent): boolean {
+        if (
+            event.defaultPrevented ||
+            !isMiniPlayerShortcut(event) ||
+            isTypingInInput(event) ||
+            !this.miniPlayer.enabled() ||
+            this.backGestures.peek() === 'blocked'
+        ) {
+            return false;
+        }
+
+        if (this.miniPlayer.session()) {
+            this.miniPlayer.requestReturn();
+        } else if (!this.minimize()) {
+            return false;
+        }
+        event.preventDefault();
+        return true;
+    }
+
+    readonly miniPlayerEnabled = this.miniPlayer.enabled;
+
+    canMinimize(): boolean {
+        return (
+            this.miniPlayerEnabled() &&
+            !this.miniPlayer.session() &&
+            canReturnToMiniPlayerPage(this.router.url) &&
+            this.miniPlayer.pagePlaying
+        );
+    }
+
+    /** Shared by the controls and the I shortcut. Recheck before leaving the page. */
+    minimize(): boolean {
+        if (!this.canMinimize()) return false;
+        // Back can change just the M3U tab or Xtream live category/query.
+        // Leave the layout so the player actually offers its stream.
+        if (
+            this.router.url.startsWith('/workspace/playlists/') ||
+            /^\/workspace\/xtreams\/[^/]+\/live(?:[/?#]|$)/.test(
+                this.router.url
+            )
+        ) {
+            if (this.backGestures.peek() === 'blocked') return false;
+            void this.router.navigateByUrl('/workspace/dashboard');
+            return true;
+        }
+        const result = this.backGestures.goBack('keyboard');
+        if (result === 'none')
+            void this.router.navigateByUrl('/workspace/dashboard');
+        return result !== 'blocked';
     }
 
     /**

@@ -9,6 +9,7 @@ import {
     Validators,
 } from '@angular/forms';
 import {
+    DEFAULT_COUCH_CHANNEL_OFFSET,
     AppUpdateChannel,
     CoverSize,
     DEFAULT_APP_UPDATE_CHANNEL,
@@ -21,10 +22,13 @@ import {
     normalizeEmbeddedMpvExtraOptions,
     normalizeExternalPlayerArguments,
     normalizeEpgOffsetMinutes,
+    normalizeLabsSettings,
     normalizeParentalLockRelockMinutes,
     normalizeStartupWindowMode,
     normalizeSystemTheme,
     normalizeThemeAccent,
+    type OnlineSkipLookupConsent,
+    onlineSkipLookupConsent,
     Settings,
     CollectionScopeSetting,
     StartupBehavior,
@@ -41,7 +45,7 @@ import {
  * Rejects malformed lines and the option keys the embed depends on, so a
  * value that the main process would have to drop never gets saved.
  */
-export function embeddedMpvExtraOptionsValidator(
+function embeddedMpvExtraOptionsValidator(
     control: AbstractControl
 ): ValidationErrors | null {
     // Only the embedded MPV player consumes these lines. While another player
@@ -70,11 +74,18 @@ export function createSettingsForm(
     const form = formBuilder.group({
         player: [VideoPlayer.VideoJs],
         webPlayerSharedControls: true,
+        miniPlayerEnabled: true,
         playerAmbientMode: false,
         detailTrailerBackdrop: false,
         seriesAutoplay: true,
         playerUpNextRail: true,
         playerUpNextCard: true,
+        playerSkipIntro: true,
+        playerAutoSkipIntro: false,
+        playerSkipIntroOnline: 'ask' as OnlineSkipLookupConsent,
+        playerAudioLanguage: '',
+        playerSubtitleLanguage: '',
+        playerRememberTrackLanguage: true,
         fullscreenChannelPanel: true,
         vodAutoFailover: false,
         m3uVodDetails: true,
@@ -104,6 +115,7 @@ export function createSettingsForm(
         }),
         startupBehavior: StartupBehavior.FirstView,
         startupWindowMode: 'normal' as StartupWindowMode,
+        hideWindowControls: false,
         updateChannel: DEFAULT_APP_UPDATE_CHANNEL as AppUpdateChannel,
         checkForUpdatesOnStartup: true,
         showExternalPlaybackBar: true,
@@ -119,6 +131,16 @@ export function createSettingsForm(
         vlcPlayerArguments: '',
         vlcReuseInstance: false,
         remoteControl: false,
+        couchMode: false,
+        couchChannelOffset: [
+            DEFAULT_COUCH_CHANNEL_OFFSET,
+            [
+                Validators.min(-1000),
+                Validators.max(1000),
+                Validators.pattern(/^-?\d+$/),
+            ],
+        ],
+        couchResumeLastChannel: true,
         remoteControlPort: [
             8765,
             [
@@ -129,13 +151,14 @@ export function createSettingsForm(
             ],
         ],
         recordingFolder: '',
-        embeddedMpvFrameCopy: false,
+        embeddedMpvNativeView: false,
         embeddedMpvExtraOptions: ['', [embeddedMpvExtraOptionsValidator]],
         embeddedMpvScreenResolution: false,
         embeddedMpvAutoReconnect: true,
         portalConnectivityGuard: true,
         coverSize: 'medium' as CoverSize,
         showCoverTitles: true,
+        groupMovieVersions: false,
         collectionScope: 'switch' as CollectionScopeSetting,
         ...(supportsEpg
             ? {
@@ -266,6 +289,44 @@ function epgPreferenceFlags(
     };
 }
 
+/** The couch mode settings of the form value (a function of its own to keep
+ * `createSettingsFromFormValue` within the size limit). */
+function couchSettings(
+    value: ReturnType<SettingsForm['getRawValue']>
+): Pick<
+    Settings,
+    'couchMode' | 'couchChannelOffset' | 'couchResumeLastChannel'
+> {
+    return {
+        couchMode: value.couchMode ?? false,
+        couchChannelOffset: Number(
+            value.couchChannelOffset ?? DEFAULT_COUCH_CHANNEL_OFFSET
+        ),
+        couchResumeLastChannel: value.couchResumeLastChannel ?? true,
+    };
+}
+
+/**
+ * The audio and subtitle language rows ('' means no preference) and the
+ * answer about looking intro times up online.
+ */
+function trackLanguageSettings(value: {
+    playerAudioLanguage?: string | null;
+    playerSubtitleLanguage?: string | null;
+    playerRememberTrackLanguage?: boolean | null;
+    playerSkipIntroOnline?: string | null;
+}): Partial<Settings> {
+    return {
+        playerSkipIntroOnline: onlineSkipLookupConsent(
+            value.playerSkipIntroOnline
+        ),
+        playerAudioLanguage: value.playerAudioLanguage ?? '',
+        playerSubtitleLanguage: value.playerSubtitleLanguage ?? '',
+        playerRememberTrackLanguage:
+            value.playerRememberTrackLanguage !== false,
+    };
+}
+
 export function createSettingsFromFormValue(
     settingsForm: SettingsForm,
     currentSettings: Settings
@@ -278,11 +339,15 @@ export function createSettingsFromFormValue(
     return {
         player: value.player ?? VideoPlayer.VideoJs,
         webPlayerSharedControls: value.webPlayerSharedControls ?? true,
+        miniPlayerEnabled: value.miniPlayerEnabled !== false,
         playerAmbientMode: value.playerAmbientMode ?? false,
         detailTrailerBackdrop: value.detailTrailerBackdrop ?? false,
         seriesAutoplay: value.seriesAutoplay !== false,
         playerUpNextRail: value.playerUpNextRail ?? true,
         playerUpNextCard: value.playerUpNextCard ?? true,
+        playerSkipIntro: value.playerSkipIntro !== false,
+        playerAutoSkipIntro: value.playerAutoSkipIntro === true,
+        ...trackLanguageSettings(value),
         fullscreenChannelPanel: value.fullscreenChannelPanel ?? true,
         vodAutoFailover: value.vodAutoFailover ?? false,
         m3uVodDetails: value.m3uVodDetails ?? true,
@@ -295,6 +360,7 @@ export function createSettingsFromFormValue(
         dashboardRails: normalizeDashboardRailsSettings(value.dashboardRails),
         startupBehavior: value.startupBehavior ?? StartupBehavior.FirstView,
         startupWindowMode: normalizeStartupWindowMode(value.startupWindowMode),
+        hideWindowControls: value.hideWindowControls === true,
         updateChannel: normalizeAppUpdateChannel(value.updateChannel),
         checkForUpdatesOnStartup: value.checkForUpdatesOnStartup !== false,
         showExternalPlaybackBar: value.showExternalPlaybackBar ?? true,
@@ -314,9 +380,10 @@ export function createSettingsFromFormValue(
         ),
         vlcReuseInstance: value.vlcReuseInstance ?? false,
         remoteControl: value.remoteControl ?? false,
+        ...couchSettings(value),
         remoteControlPort: Number(value.remoteControlPort ?? 8765),
         recordingFolder: value.recordingFolder ?? '',
-        embeddedMpvFrameCopy: value.embeddedMpvFrameCopy ?? false,
+        embeddedMpvNativeView: value.embeddedMpvNativeView ?? false,
         embeddedMpvExtraOptions: normalizeEmbeddedMpvExtraOptions(
             value.embeddedMpvExtraOptions
         ),
@@ -325,6 +392,7 @@ export function createSettingsFromFormValue(
         portalConnectivityGuard: value.portalConnectivityGuard !== false,
         coverSize: value.coverSize ?? 'medium',
         showCoverTitles: value.showCoverTitles !== false,
+        groupMovieVersions: value.groupMovieVersions === true,
         collectionScope: value.collectionScope === 'all' ? 'all' : 'switch',
         epgEnabled: value.epgEnabled ?? currentSettings.epgEnabled ?? true,
         epgUrl,
@@ -347,6 +415,8 @@ export function createSettingsFromFormValue(
         parentalLockRelockMinutes: normalizeParentalLockRelockMinutes(
             currentSettings.parentalLockRelockMinutes
         ),
+        // Not on the form either: Settings → Labs switches apply at once.
+        labs: normalizeLabsSettings(currentSettings.labs),
     };
 }
 

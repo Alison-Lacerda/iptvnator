@@ -48,25 +48,34 @@ import {
     playlistDisplayLabel,
     XtreamCategory,
     XtreamItem,
+    NameSortMode,
+    sortByName,
 } from '@iptvnator/shared/interfaces';
 import {
     ChannelListItemComponent,
     ChannelListSkeletonComponent,
     EpgMappingDialogComponent,
+    ChannelDetailsDialogComponent,
+    ChannelStreamUrlCopier,
+    maskXtreamLivePassword,
+    toPortalChannelDetails,
 } from '@iptvnator/ui/components';
 import {
     buildXtreamCollectionUid,
     createLogger,
     getXtreamCatchupDays,
     isXtreamCatchupAvailable,
-    PortalChannelSortMode,
-    sortPortalChannelItems,
 } from '@iptvnator/portal/shared/util';
-import { EpgQueueService } from '@iptvnator/portal/xtream/data-access';
+import { ChannelVisibilityService } from '@iptvnator/m3u-state';
+import {
+    createXtreamChannelIdentifier,
+    EpgQueueService,
+} from '@iptvnator/portal/xtream/data-access';
 import { EpgChannelLogoService } from '@iptvnator/epg/data-access';
 import { FavoritesService } from '@iptvnator/portal/xtream/data-access';
 import { XtreamStore } from '@iptvnator/portal/xtream/data-access/store';
 import {
+    EPG_RUNTIME_BACKEND,
     EpgPreferencesService,
     EpgSourceSettingsService,
     RuntimeCapabilitiesService,
@@ -129,9 +138,20 @@ interface XtreamCategoryLike {
 export class PortalChannelsListComponent implements OnDestroy {
     readonly playClicked = output<XtreamChannelListItem>();
     readonly playbackRequested = output<XtreamChannelListItem>();
-    readonly sortMode = input<PortalChannelSortMode>('server');
+    readonly sortMode = input<NameSortMode>('server');
     readonly channelsOverride = input<XtreamChannelListItem[] | null>(null);
     readonly searchTermInput = input('');
+    /**
+     * How many rows the list shows now. The layout words its header count
+     * ("0 of 40") and its content-area prompt from it.
+     */
+    readonly visibleCountChange = output<number>();
+    /**
+     * The host owns the search (the shell's header box): an empty result then
+     * names the term and offers to clear it through `clearSearchRequested`.
+     */
+    readonly searchClearable = input(false);
+    readonly clearSearchRequested = output<void>();
     /**
      * The fullscreen channel panel stamps a second instance of this list
      * beside the sidebar's. Only the sidebar's pane may carry the
@@ -152,8 +172,10 @@ export class PortalChannelsListComponent implements OnDestroy {
     private readonly epgLogos = inject(EpgChannelLogoService);
     private readonly route = inject(ActivatedRoute);
     private readonly runtime = inject(RuntimeCapabilitiesService);
+    private readonly backend = inject(EPG_RUNTIME_BACKEND);
     private readonly epgPreferences = inject(EpgPreferencesService);
     private readonly dialog = inject(MatDialog);
+    private readonly streamUrlCopier = inject(ChannelStreamUrlCopier);
     private readonly folderStore = inject(FavoriteChannelFoldersService);
     private readonly folderDialogs = inject(FavoriteFolderDialogs);
     readonly showFavoriteFolderMenu = computed(
@@ -163,6 +185,7 @@ export class PortalChannelsListComponent implements OnDestroy {
     readonly channelContextMenu = viewChild.required(
         ChannelContextMenuComponent
     );
+    private readonly channelVisibility = inject(ChannelVisibilityService);
     readonly contextMenuChannel = signal<XtreamChannelListItem | null>(null);
     private contextMenuPlaylistId: string | undefined;
     get supportsProviderEpg(): boolean {
@@ -189,11 +212,7 @@ export class PortalChannelsListComponent implements OnDestroy {
     readonly sortedChannels = computed(() => {
         const mode = this.sortMode();
         const channels = this.channels();
-        return sortPortalChannelItems(
-            channels,
-            mode,
-            (item) => item.title ?? item.name
-        );
+        return sortByName(channels, mode, (item) => item.title ?? item.name);
     });
     readonly filteredChannels = computed(() => {
         const term = foldSearchText(this.searchTermInput().trim());
@@ -239,6 +258,9 @@ export class PortalChannelsListComponent implements OnDestroy {
     private readonly settingsStore = inject(SettingsStore);
 
     constructor(private cdr: ChangeDetectorRef) {
+        effect(() =>
+            this.visibleCountChange.emit(this.filteredChannels().length)
+        );
         void this.folderStore.load().catch(() => undefined);
         this.watchVisibleRowsForEpg();
         this.subscriptions.add(
@@ -918,6 +940,61 @@ export class PortalChannelsListComponent implements OnDestroy {
             window.dispatchEvent(new Event('iptvnator-favorites-changed'));
     }
 
+    /** Details and the stream address are for live rows; the list also shows titles. */
+    protected contextMenuIsLive(): boolean {
+        const channel = this.contextMenuChannel();
+        return !!channel && this.getContentTypeForItem(channel) === 'live';
+    }
+
+    canHideChannel(): boolean {
+        return this.contextMenuIsLive();
+    }
+
+    copyStreamUrl(): void {
+        const channel = this.contextMenuChannel();
+        void this.streamUrlCopier.copy(
+            channel && this.liveStreamUrlOf(channel)
+        );
+    }
+
+    openChannelDetails(): void {
+        const channel = this.contextMenuChannel();
+        if (!channel) return;
+
+        const streamUrl = this.liveStreamUrlOf(channel);
+        ChannelDetailsDialogComponent.openForPortal(
+            this.dialog,
+            toPortalChannelDetails({
+                id: channel.xtream_id,
+                name: channel.title || channel.name || '',
+                logo: channel.stream_icon ?? channel.poster_url,
+                category: this.xtreamStore.getSelectedCategory()?.name,
+                epgId: channel.epg_channel_id,
+                streamUrl,
+                shownStreamUrl: maskXtreamLivePassword(streamUrl),
+                archiveDays: isXtreamCatchupAvailable(channel)
+                    ? getXtreamCatchupDays(channel)
+                    : 0,
+            })
+        );
+    }
+
+    private liveStreamUrlOf(channel: XtreamChannelListItem): string {
+        return this.xtreamStore.constructStreamUrl(channel, undefined, false);
+    }
+
+    hideChannel(): void {
+        const channel = this.contextMenuChannel();
+        const playlistId = this.contextMenuPlaylistId;
+        if (!channel || !playlistId) return;
+        void this.channelVisibility.hideChannel(
+            playlistId,
+            createXtreamChannelIdentifier(this.xtreamStore.liveCategories())(
+                channel
+            )
+        );
+    }
+
     openEpgMapping(): void {
         const channel = this.contextMenuChannel();
         if (!channel) {
@@ -975,17 +1052,8 @@ export class PortalChannelsListComponent implements OnDestroy {
         if (!this.supportsEpgMapping) {
             return null;
         }
-        const bridge = (
-            window as unknown as {
-                electron?: {
-                    getEpgMapping?: (
-                        key: string
-                    ) => Promise<{ epgChannelId?: string } | null>;
-                };
-            }
-        ).electron;
         try {
-            const mapping = await bridge?.getEpgMapping?.(channelKey);
+            const mapping = await this.backend()?.getEpgMapping?.(channelKey);
             return mapping?.epgChannelId?.trim() || null;
         } catch {
             return null;

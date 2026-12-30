@@ -3,6 +3,7 @@ import type { Signal } from '@angular/core';
 import type {
     PlayerPictureAdjustments,
     PlayerSubtitleStyle,
+    SkipSegmentKind,
 } from '@iptvnator/shared/interfaces';
 import type { PlayerStreamStatsSource } from './player-stream-stats.model';
 
@@ -21,6 +22,8 @@ export interface PlayerControlsCapabilities {
     subtitleDelay: boolean;
     /** Adjusting subtitle text size and color. */
     subtitleStyle: boolean;
+    /** Raising subtitles above their default position (`raisePercent`). */
+    subtitlePosition: boolean;
     /** Manifest-driven: true only when the source exposes >1 video rendition. */
     qualityLevels: boolean;
     playbackSpeed: boolean;
@@ -47,12 +50,16 @@ export interface PlayerControlsCapabilities {
 
 // Canonical shape lives in @iptvnator/shared/interfaces so the Electron main
 // process validates IPC payloads against the identical contract.
-export type { PlayerPictureAdjustments, PlayerSubtitleStyle };
+export type { PlayerSubtitleStyle };
 
 export interface PlayerTrack {
     id: number;
     label: string; // adapter pre-computes the display label
     selected: boolean;
+    /** The language the stream reports for an audio or subtitle track. */
+    language?: string;
+    /** The title the stream itself gives the track, untranslated. */
+    title?: string;
 }
 
 /**
@@ -71,6 +78,11 @@ export interface PlayerMediaTitle {
     primary: string;
     /** Optional second line, e.g. the "S01E03" label for series episodes. */
     secondary?: string | null;
+    /**
+     * Poster or channel logo address for the system's "now playing" card.
+     * Never drawn by the controls themselves.
+     */
+    artworkUrl?: string | null;
 }
 
 /**
@@ -83,6 +95,8 @@ export interface PlayerTimelineSegment {
     endSeconds: number;
     /** Shown in the hover label as `Title · 12:40`; null for a plain gap. */
     title: string | null;
+    /** A chapter of the file (a scene), as opposed to a programme. */
+    chapter?: true;
 }
 
 /**
@@ -98,6 +112,24 @@ export interface PlayerUpNextItem {
     showCountdown?: boolean;
     /** Watch progress in percent (0–100); null when never started. */
     progressPercent: number | null;
+}
+
+/**
+ * A stretch of an episode the viewer can jump past, for the "Skip intro"
+ * button. The player host supplies it (today from the file's chapters);
+ * the controls decide when the button shows and seek to `endSeconds` when it is pressed.
+ */
+export interface PlayerSkipSegment {
+    /** The opening titles or a "previously on". */
+    kind: SkipSegmentKind;
+    startSeconds: number;
+    endSeconds: number;
+    /**
+     * Seek past it on its own the first time playback enters it, offering
+     * "Undo" instead of the button (the viewer's auto-skip preference,
+     * resolved by the host).
+     */
+    autoSkip?: boolean;
 }
 
 export interface PlayerPreset<T> {
@@ -162,6 +194,7 @@ export interface PlayerControlsCommands {
     setVolume(value: number): void; // 0..1
     setAudioTrack(id: number): void;
     setSubtitleTrack(id: number): void; // -1 = off
+    discoverSubtitleTracks?(): void;
     /** Opens the engine's subtitle file picker; loads + selects the file. */
     addExternalSubtitleFile(): void;
     setSubtitleDelay(seconds: number): void;

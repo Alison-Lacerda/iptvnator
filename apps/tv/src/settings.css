@@ -3,26 +3,31 @@
     flex-direction: column;
     overflow: hidden;
 }
-.settings-page > .page-header,
 .settings-page > .error,
 .settings-page > [role='status'] {
     flex-shrink: 0;
 }
+/*
+ * The settings root owns the page header (its phone setup belongs to this
+ * screen's focus order). A real flex column is supported by Chromium 53;
+ * the header and scrolling panels stay independently bounded.
+ */
 .settings-screen {
     display: flex;
     flex-direction: column;
     flex: 1;
     min-height: 0;
+    overflow: hidden;
 }
-.settings-toolbar {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    margin-bottom: 24px;
+.settings-screen > .page-header {
+    order: -1;
     flex-shrink: 0;
 }
-.settings-toolbar p {
-    margin: 0;
+.settings-screen > .page-header .phone-setup {
+    margin: 0 var(--tv-space-3) 0 auto;
+    padding: 0;
+    border: 0;
+    background: transparent;
 }
 .settings-workspace {
     display: flex;
@@ -55,7 +60,12 @@
     min-width: 0;
     overflow-y: auto;
     background: var(--tv-surface);
+    border-radius: 24px;
     padding: var(--tv-space-5);
+}
+.settings-workspace > [role='tabpanel'] > :first-child,
+.settings-workspace > [role='tabpanel'] > :first-child > :first-child {
+    margin-top: 0;
 }
 .settings-workspace .source-form,
 .settings-workspace .backend-connection {
@@ -66,13 +76,13 @@
 }
 .settings-workspace .source-form {
     margin: 0;
+    border-top: 0;
+    padding-top: 0;
 }
 .settings-workspace .backend-connection {
-    margin-bottom: 44px;
-}
-.settings-toolbar .phone-setup {
-    margin: 0;
+    margin: 0 0 44px;
     padding: 0;
+    border: 0;
     background: transparent;
 }
 .compact-phone-setup > .muted {
@@ -106,9 +116,6 @@
     .settings-workspace > [role='tabpanel'] {
         padding: 24px;
     }
-}
-.settings-toolbar .phone-setup {
-    border: 0;
 }
 .diagnostics h2 {
     margin-top: 0;
@@ -159,10 +166,6 @@
     color: var(--tv-text);
     font-weight: 600;
 }
-.settings-workspace > [role='tabpanel']:focus {
-    outline: var(--tv-focus-width) solid var(--app-focus-ring-color);
-    outline-offset: -5px;
-}
 .phone-modal-backdrop {
     position: fixed;
     top: 0;
@@ -171,4 +174,89 @@
     left: 0;
     z-index: 20;
     background: rgba(0, 0, 0, 0.65);
+}
+
+/* No font-dependent disclosure glyph: C9 draws unsupported Unicode as '?'.
+   Only the panel scrolls; actions retain their own stable focus order. */
+.settings-workspace .connection-step {
+    margin: var(--tv-space-4) 0 var(--tv-space-2);
+    font-size: var(--tv-type-body);
+    font-weight: 600;
+    color: var(--tv-text);
+}
+.settings-workspace .connection-next {
+    border-top: 1px solid var(--tv-line);
+    padding-top: var(--tv-space-3);
+}
+.settings-workspace .backend-connection summary,
+.settings-workspace .library-advanced summary {
+    display: block;
+}
+.settings-workspace .backend-connection summary::-webkit-details-marker,
+.settings-workspace .library-advanced summary::-webkit-details-marker {
+    display: none;
+}
+.settings-workspace .backend-connection summary::before,
+.settings-workspace .library-advanced summary::before {
+    content: '';
+    display: inline-block;
+    width: 0;
+    height: 0;
+    margin-right: 12px;
+    border-left: 6px solid currentColor;
+    border-top: 5px solid transparent;
+    border-bottom: 5px solid transparent;
+}
+.settings-workspace details[open] > summary::before {
+    transform: rotate(90deg);
+}
+
+.category-editor p {
+    margin: var(--tv-space-2) 0;
+}
+.category-editor label {
+    margin: var(--tv-space-2) 0;
+}
+.category-editor button {
+    margin: 0 var(--tv-space-2) var(--tv-space-1) 0;
+    padding: var(--tv-space-1) var(--tv-space-3);
+}
+/* Category choices are a bounded expandable checklist, not an always-open catalogue. */
+.category-editor-choices {
+    padding-top: var(--tv-space-3);
+}
+.category-choice-row {
+    display: flex;
+    align-items: center;
+}
+.category-choice-row > button:first-child {
+    display: flex;
+    align-items: center;
+    flex: 1;
+    min-width: 0;
+    text-align: left;
+}
+.category-choice-check {
+    display: inline-block;
+    box-sizing: border-box;
+    width: 20px;
+    height: 20px;
+    border: 2px solid currentColor;
+    border-radius: 4px;
+    vertical-align: middle;
+    margin-right: var(--tv-space-3);
+    flex-shrink: 0;
+}
+.category-choice-check[data-checked='true'] {
+    background-color: currentColor;
+}
+.category-choice-row > button + button {
+    margin-left: 10px;
+    margin-right: 0;
+}
+.category-name {
+    min-width: 0;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
 }

@@ -1,4 +1,5 @@
 import { signal } from '@angular/core';
+import { MiniPlayerService } from '@iptvnator/ui/playback/mini-player';
 import { TestBed } from '@angular/core/testing';
 import {
     PORTAL_EXTERNAL_PLAYBACK,
@@ -236,12 +237,17 @@ describe('VodDetailsPlaybackService — external session ownership', () => {
             currentPlaylist.set({
                 id: ROUTE_PLAYLIST,
                 userAgent: 'SyntheticPlayer/1.0',
+                referrer: 'https://portal.example/player',
+                origin: 'https://portal.example',
             });
-            expect(service.buildVodPlayback(movie, false)?.userAgent).toBe(
-                'SyntheticPlayer/1.0'
-            );
+            expect(service.buildVodPlayback(movie, false)).toMatchObject({
+                userAgent: 'SyntheticPlayer/1.0',
+                referer: 'https://portal.example/player',
+                origin: 'https://portal.example',
+            });
             currentPlaylist.set({ id: 'synthetic-other' });
             const playback = service.buildVodPlayback(movie, false);
+            expect(playback?.contentInfo?.playlistId).toBe('synthetic-other');
             expect(playback?.userAgent).toBeUndefined();
             expect(playback?.referer).toBeUndefined();
             expect(playback?.origin).toBeUndefined();
@@ -696,6 +702,22 @@ describe('VodDetailsPlaybackService — external session ownership', () => {
             savePlaybackPosition.mock.calls.map(
                 ([, position]) => position.positionSeconds
             );
+
+        it('keeps the player on Back while the mini player can take it', () => {
+            playRouteMovie(600, 614);
+            const enabled = jest.spyOn(
+                TestBed.inject(MiniPlayerService) as { enabled: () => boolean },
+                'enabled'
+            );
+
+            enabled.mockReturnValue(true);
+            service.closeBeforeLeaving();
+            expect(service.inlinePlayback()).not.toBeNull();
+
+            enabled.mockReturnValue(false);
+            service.closeBeforeLeaving();
+            expect(service.inlinePlayback()).toBeNull();
+        });
 
         it('saves the latest position, so Resume does not go back', () => {
             playRouteMovie(600, 614);

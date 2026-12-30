@@ -17,11 +17,12 @@ describe('favorites outbox in real browser IndexedDB', () => {
             import assert from 'node:assert/strict';
             import { build } from 'esbuild';
             import { chromium } from '@playwright/test';
+            import { launchTestChromium } from '@iptvnator/shared/testing/real-browser';
             import { runtimeCoveragePlugin, writeRuntimeCoverage } from '@iptvnator/shared/testing/runtime-coverage';
             const options = { platform: 'browser', plugins: [runtimeCoveragePlugin(/indexeddb-(favorites-local|sync-record-store)[.]ts$/)] };
             const result = await build({ stdin: { contents: "export { IndexedDbFavoriteLocalStore } from './libs/services/src/lib/favorites-sync/indexeddb-favorites-local'; export { FavoritesSyncClient } from './libs/services/src/lib/favorites-sync/favorites-sync-client'; export { m3uFavoriteReference } from './libs/shared/interfaces/src/lib/favorites-sync/favorites-sync.reducer'; export { createRandomId } from './libs/shared/interfaces/src/lib/random-id.util';", resolveDir: process.cwd(), loader: 'ts' }, bundle: true, write: false, format: 'iife', globalName: 'favoritesTest', tsconfig: 'tsconfig.base.json', ...options });
             const bundle = result.outputFiles[0].text;
-            const browser = await chromium.launch({ headless: true });
+            const browser = await launchTestChromium(chromium);
             const snapshots = [];
             try {
                 const context = await browser.newContext();
@@ -52,7 +53,7 @@ describe('favorites outbox in real browser IndexedDB', () => {
                         return saved;
                     };
                     const client = new api.FavoritesSyncClient(store, {instanceId: 'cold-nas', deviceId: 'device-' + tab, contexts: readContexts(), readContexts,
-                        serializeContexts: change => store.serialize(change), consent: () => 'consent', request: async () => ({status:503}),
+                        serializeContexts: change => store.serialize(change, key), consent: () => 'consent', request: async () => ({status:503}),
                         remember: values => localStorage.setItem(key, JSON.stringify(values)), changed: () => {}});
                     for (let i=0;i<8;i++) await client.set('cold-' + i, {provider:'xtream', kind:'movie', id:String(tab + 1)}, true);
                 }, tab);
@@ -68,6 +69,30 @@ describe('favorites outbox in real browser IndexedDB', () => {
                 assert.equal(coldSaved.rows.length, 16);
                 assert.equal(coldSaved.pending.length, 16);
                 for (const row of coldSaved.rows) assert.equal(row.address.sourceIncarnation, coldSaved.contexts.find(c => c.sourceId === row.address.sourceId).sourceIncarnation);
+                const stale = await pages[0].evaluate(async () => {
+                    const store = new window.favoritesTest.IndexedDbFavoriteLocalStore('stale-nas');
+                    const key = 'stale-contexts'; const revision = key + ':revision';
+                    const seen = []; const see = () => { seen.push(localStorage.getItem(key)); };
+                    await store.serialize(() => localStorage.setItem(key, 'written'), key);
+                    const written = localStorage.getItem(revision);
+                    await store.serialize(see, key);
+                    const unchanged = localStorage.getItem(revision);
+                    // What the next lock holder can see before the write reaches its renderer.
+                    localStorage.setItem(key, 'old'); localStorage.removeItem(revision);
+                    const waiting = store.serialize(see, key);
+                    await new Promise(resolve => setTimeout(resolve, 100));
+                    const ranEarly = seen.length > 1;
+                    localStorage.setItem(key, 'written'); localStorage.setItem(revision, written);
+                    await waiting;
+                    // A write lost for good must not block the next change.
+                    localStorage.removeItem(revision);
+                    const started = performance.now();
+                    await store.serialize(() => localStorage.setItem(key, 'after loss'), key);
+                    return { written, unchanged, ranEarly, seen, waited: performance.now() - started, repaired: localStorage.getItem(revision) };
+                });
+                assert.equal(stale.written, '1'); assert.equal(stale.unchanged, '1');
+                assert.equal(stale.ranEarly, false); assert.deepEqual(stale.seen, ['written', 'written']);
+                assert.ok(stale.waited >= 900); assert.equal(stale.repaired, '2');
                 const address = { instanceId: 'nas', scope: 'shared', sourceId: 'source', sourceIncarnation: 'first', content: { provider: 'xtream', kind: 'movie', id: '42' } };
                 await Promise.all(pages.map((page, tab) => page.evaluate(async ({ address, tab }) => {
                     const store = new window.favoritesTest.IndexedDbFavoriteLocalStore('nas');

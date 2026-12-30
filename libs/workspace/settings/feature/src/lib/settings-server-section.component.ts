@@ -1,3 +1,4 @@
+import { SettingsLibrarySwitcherComponent } from './settings-library-switcher.component';
 import { SettingsHostedServerComponent } from './settings-hosted-server.component';
 import {
     isHostedLibrarySource,
@@ -6,12 +7,12 @@ import {
 import { matchesServerAddress, serverAddressControl } from './server-address';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { NgTemplateOutlet } from '@angular/common';
+import { RuntimeCapabilitiesService } from '@iptvnator/services';
 import {
     disconnectAndroidHostedLibrary,
     getAndroidLibraryControls,
     getAndroidSettingsControls,
-    RuntimeCapabilitiesService,
-} from '@iptvnator/services';
+} from '@iptvnator/services/android-shell-controls';
 import { SettingsHistorySectionComponent } from './settings-history-section.component';
 import { SettingsFavoritesSectionComponent } from './settings-favorites-section.component';
 import {
@@ -31,18 +32,16 @@ import {
     SettingsServerAboutDialogComponent,
 } from './settings-server-about-dialog.component';
 import { MatButtonModule } from '@angular/material/button';
-import { MatFormFieldModule } from '@angular/material/form-field';
 import { MatIconModule } from '@angular/material/icon';
 import { SettingsSyncStatusComponent } from './settings-sync-status.component';
-import { MatInputModule } from '@angular/material/input';
 import { TranslateModule } from '@ngx-translate/core';
-import { provideFormFieldDefaults } from '@iptvnator/ui/components/form-field-defaults';
-import { SettingsActivitySectionComponent } from './settings-activity-section.component';
-import { createRandomId, type Playlist } from '@iptvnator/shared/interfaces';
 import {
-    normalizeSourceServerUrl,
-    sourceFromPlaylist,
-} from '@iptvnator/shared/interfaces/source-definition';
+    FieldComponent,
+    FieldControlDirective,
+} from '@iptvnator/ui/components/form-field';
+import { SettingsActivitySectionComponent } from './settings-activity-section.component';
+import { type Playlist } from '@iptvnator/shared/interfaces';
+import { normalizeSourceServerUrl } from '@iptvnator/shared/interfaces/source-definition';
 import {
     SourceSyncService,
     connectBrowserSourceServer,
@@ -50,17 +49,17 @@ import {
     forgetSavedBrowserSourceConnection,
     readSavedBrowserSourceConnection,
     readLocalSourcesForImport,
-    requestSourceServer,
+    importLocalSources,
 } from '@iptvnator/services/source-sync';
 
 @Component({
     selector: 'app-settings-server-section',
     changeDetection: ChangeDetectionStrategy.OnPush,
-    providers: [provideFormFieldDefaults()],
     imports: [
         NgTemplateOutlet,
         SettingsActivitySectionComponent,
         SettingsHostedServerComponent,
+        SettingsLibrarySwitcherComponent,
         SettingsFavoritesSectionComponent,
         SettingsHistorySectionComponent,
         SettingsSyncStatusComponent,
@@ -68,14 +67,12 @@ import {
         FormsModule,
         ReactiveFormsModule,
         MatButtonModule,
-        MatFormFieldModule,
-        MatInputModule,
+        FieldComponent,
+        FieldControlDirective,
         TranslateModule,
     ],
     templateUrl: './settings-server-section.component.html',
     styleUrl: './settings-server-section.component.scss',
-    // Connectivity and the synced-data groups below it keep the gap the
-    // shared `.settings-group` puts between sections.
     styles: [':host { display: grid; gap: 28px; }'],
 })
 export class SettingsServerSectionComponent {
@@ -86,6 +83,14 @@ export class SettingsServerSectionComponent {
         .supportsHostedServer;
     protected readonly androidSettings = getAndroidSettingsControls();
     protected readonly androidLibrary = getAndroidLibraryControls();
+    protected readonly useSwitcher =
+        !this.androidSettings &&
+        !this.androidLibrary &&
+        !this.sync.connectionReadFailed &&
+        !this.sync.connection?.instanceId.startsWith('pending:') &&
+        ((!window.electron?.sourceSyncConnection &&
+            !window.electron?.sourceSyncConfigure) ||
+            !!window.electron?.sourceSyncLibrary);
     protected readonly library = this.androidLibrary?.libraryConnection();
     private readonly destroyRef = inject(DestroyRef);
     private readonly tokenAddress = signal('');
@@ -377,19 +382,7 @@ export class SettingsServerSectionComponent {
         this.busy.set(true);
         this.message.set('');
         try {
-            for (const playlist of this.preview() ?? []) {
-                const source = {
-                    ...sourceFromPlaylist(playlist),
-                    id: createRandomId(),
-                };
-                const response = await requestSourceServer({
-                    operation: 'create',
-                    id: source.id,
-                    source,
-                });
-                if (response.status >= 400)
-                    throw new Error('SOURCE_SYNC.IMPORT_FAILED');
-            }
+            await importLocalSources(this.preview() ?? []);
             await this.sync.refresh();
             this.preview.set(null);
             this.message.set('SOURCE_SYNC.IMPORTED');

@@ -16,8 +16,7 @@ import {
     MatDialogModule,
     MatDialogRef,
 } from '@angular/material/dialog';
-import { MatFormFieldModule } from '@angular/material/form-field';
-import { MatInputModule } from '@angular/material/input';
+import type { ErrorStateMatcher } from '@angular/material/core';
 import { TranslatePipe } from '@ngx-translate/core';
 import type { ProfilesResult } from '@iptvnator/services/profiles';
 import {
@@ -25,7 +24,10 @@ import {
     PARENTAL_LOCK_PIN_MAX_LENGTH,
     PARENTAL_LOCK_PIN_MIN_LENGTH,
 } from '@iptvnator/shared/interfaces';
-import { provideFormFieldDefaults } from '@iptvnator/ui/components/form-field-defaults';
+import {
+    FieldComponent,
+    FieldControlDirective,
+} from '@iptvnator/ui/components/form-field';
 import {
     DialogFooterDirective,
     DialogShellComponent,
@@ -42,6 +44,8 @@ export interface ProfilePinDialogData {
     readonly descriptionKey: string;
     readonly submitKey: string;
     readonly titleParams?: Readonly<Record<string, string>>;
+    /** `destructive` when the accepted PIN deletes data: the kit's red action. */
+    readonly tone?: 'default' | 'destructive';
     /**
      * Sends the PIN to the server and reports what it answered. The dialog
      * stays open on a failure and shows the mapped message; it never keeps
@@ -57,18 +61,17 @@ export interface ProfilePinDialogData {
  */
 @Component({
     selector: 'app-profile-pin-dialog',
-    providers: [provideFormFieldDefaults()],
     changeDetection: ChangeDetectionStrategy.OnPush,
     templateUrl: './profile-pin-dialog.component.html',
     styleUrl: './profile-pin-dialog.component.scss',
     imports: [
         DialogFooterDirective,
         DialogShellComponent,
+        FieldComponent,
+        FieldControlDirective,
         FormsModule,
         MatButtonModule,
         MatDialogModule,
-        MatFormFieldModule,
-        MatInputModule,
         TranslatePipe,
     ],
 })
@@ -81,6 +84,7 @@ export class ProfilePinDialogComponent {
         viewChild<ElementRef<HTMLInputElement>>('pinInput');
     private timer: ReturnType<typeof setInterval> | null = null;
 
+    readonly destructive = this.data.tone === 'destructive';
     readonly minLength = PARENTAL_LOCK_PIN_MIN_LENGTH;
     readonly maxLength = PARENTAL_LOCK_PIN_MAX_LENGTH;
     readonly pin = signal('');
@@ -97,6 +101,11 @@ export class ProfilePinDialogComponent {
             ? { key, params: { seconds: this.waitSeconds() } }
             : this.error();
     });
+
+    /** The field shows the server's answer as its own error. */
+    readonly errorMatcher: ErrorStateMatcher = {
+        isErrorState: () => this.message() !== null,
+    };
 
     constructor() {
         inject(DestroyRef).onDestroy(() => this.stopTimer());

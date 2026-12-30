@@ -101,6 +101,31 @@ describe('Xtream import session lifecycle', () => {
         expect(store.isLoadingContent()).toBe(false);
     });
 
+    it('reads saved rows ahead of the account check and stops at the first remote read when it is refused', async () => {
+        const accountActive = createDeferred<boolean>();
+        dataSource.getContent.mockImplementation(
+            async (_playlist, _credentials, type, _p, _t, options) => {
+                // Live is saved; movies would have to come from the provider.
+                if (type === 'movie') await options.beforeRemote();
+                return [{ stream_id: 1, name: 'Synthetic live' }];
+            }
+        );
+
+        const task = store.initializeContent('live', accountActive.promise);
+        await waitForCondition(() => store.liveStreams().length === 1);
+        expect(store.contentLoadStateByType().live).toBe('ready');
+
+        accountActive.resolve(false);
+        await task;
+
+        expect(dataSource.getContent.mock.calls.map((call) => call[2])).toEqual(
+            ['live', 'movie']
+        );
+        expect(store.isContentInitialized()).toBe(false);
+        expect(store.contentLoadStateByType().vod).toBe('error');
+        expect(store.contentInitBlockReason()).toBe('error');
+    });
+
     it('publishes each type only after completion is persisted and before starting the next type', async () => {
         const completed = createDeferred<boolean>();
         const live = [{ stream_id: 1, name: 'Synthetic live' }];
@@ -238,6 +263,23 @@ describe('Xtream import session lifecycle', () => {
         expect(store.contentInitBlockReason()).toBe('error');
         expect(databaseService.clearXtreamImportCache).toHaveBeenCalledTimes(3);
     });
+
+    it.each([
+        ['get_vod_streams', 'movie-list-too-large'],
+        ['get_live_streams', 'error'],
+    ])(
+        'identifies the device movie list limit only for VOD (%s)',
+        async (action, reason) => {
+            dataSource.getContent.mockRejectedValueOnce(
+                Object.assign(new Error('Synthetic device limit'), {
+                    action,
+                    code: 'ERR_RESPONSE_TOO_LARGE',
+                })
+            );
+            await store.initializeContent();
+            expect(store.contentInitBlockReason()).toBe(reason);
+        }
+    );
 
     it('records the size limit as the reason a catalog import was blocked', async () => {
         dataSource.getContent.mockRejectedValueOnce(

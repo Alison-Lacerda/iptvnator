@@ -1,4 +1,5 @@
-import { ComponentFixture, TestBed, waitForAsync } from '@angular/core/testing';
+import type { Mock } from 'vitest';
+import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { MatDialog } from '@angular/material/dialog';
 import { Router } from '@angular/router';
 import { of } from 'rxjs';
@@ -47,10 +48,10 @@ describe('SettingsComponent', () => {
     let epgBridge: EpgBridgeStub;
     const originalElectron = window.electron;
 
-    beforeEach(waitForAsync(() => {
+    beforeEach(async () => {
         epgBridge = createEpgBridgeStub();
-        configureSettingsComponentTestBed(epgBridge);
-    }));
+        await configureSettingsComponentTestBed(epgBridge);
+    });
 
     beforeEach(() => {
         window.electron = createElectronStub();
@@ -93,10 +94,6 @@ describe('SettingsComponent', () => {
         expect(buttons.every((button) => button.disabled)).toBe(true);
     });
 
-    it('should create and init component', () => {
-        expect(component).toBeTruthy();
-    });
-
     /**
      * The facades own the behaviour, but only the component knows when to
      * start and stop them — so the seam itself needs coverage here.
@@ -107,16 +104,13 @@ describe('SettingsComponent', () => {
         const lifecycleFixture = TestBed.createComponent(SettingsComponent);
         const lifecycleComponent = lifecycleFixture.componentInstance;
         stubSettingsSideEffects(lifecycleComponent);
-        const loadSettings = jest.spyOn(
-            lifecycleComponent.form,
-            'loadSettings'
-        );
-        const appUpdateInit = jest.spyOn(lifecycleComponent.appUpdate, 'init');
-        const appUpdateDispose = jest.spyOn(
+        const loadSettings = vi.spyOn(lifecycleComponent.form, 'loadSettings');
+        const appUpdateInit = vi.spyOn(lifecycleComponent.appUpdate, 'init');
+        const appUpdateDispose = vi.spyOn(
             lifecycleComponent.appUpdate,
             'dispose'
         );
-        const embeddedMpvLoad = jest.spyOn(
+        const embeddedMpvLoad = vi.spyOn(
             lifecycleComponent.embeddedMpv,
             'load'
         );
@@ -170,7 +164,7 @@ describe('SettingsComponent', () => {
         it('opens Android settings only when the shell bridge is available', () => {
             const selector = '[data-test-id="open-android-shell-settings"]';
             expect(fixture.nativeElement.querySelector(selector)).toBeNull();
-            const postMessage = jest.fn();
+            const postMessage = vi.fn();
             const shellWindow = Object.assign(window, {
                 TvShell: { postMessage },
             });
@@ -229,8 +223,8 @@ describe('SettingsComponent', () => {
     describe('Leaving with unsaved changes', () => {
         const answerDialogWith = (
             choice: 'save' | 'discard' | undefined
-        ): jest.Mock => {
-            const open = TestBed.inject(MatDialog).open as jest.Mock;
+        ): Mock => {
+            const open = TestBed.inject(MatDialog).open as Mock;
             open.mockReturnValue({ afterClosed: () => of(choice) });
             return open;
         };
@@ -267,10 +261,9 @@ describe('SettingsComponent', () => {
 
         it('save-and-leave persists before allowing the navigation', async () => {
             component.settingsForm.markAsDirty();
-            jest.spyOn(
-                component.epg,
-                'fetchConfiguredEpg'
-            ).mockImplementation();
+            vi.spyOn(component.epg, 'fetchConfiguredEpg').mockImplementation(
+                () => undefined
+            );
             answerDialogWith('save');
 
             await expect(
@@ -316,10 +309,33 @@ describe('SettingsComponent', () => {
     });
 
     describe('Runtime capabilities', () => {
+        it('shows the proxy page only in the desktop shell', () => {
+            // The default harness runs in the Electron desktop shell.
+            expect(component.isDesktop).toBe(true);
+            expect(
+                component.sectionNav.find((section) => section.id === 'proxy')
+            ).toBeDefined();
+
+            fixture.destroy();
+            window.electron = undefined as unknown as typeof window.electron;
+
+            const pwaFixture = TestBed.createComponent(SettingsComponent);
+            const pwaComponent = pwaFixture.componentInstance;
+            stubSettingsSideEffects(pwaComponent);
+            pwaFixture.detectChanges();
+
+            expect(pwaComponent.isDesktop).toBe(false);
+            expect(
+                pwaComponent.sectionNav.find(
+                    (section) => section.id === 'proxy'
+                )
+            ).toBeUndefined();
+        });
+
         it('hides the embedded mpv option when the desktop support probe reports unsupported', async () => {
             window.electron = {
                 ...window.electron,
-                getEmbeddedMpvSupport: jest.fn().mockResolvedValue({
+                getEmbeddedMpvSupport: vi.fn().mockResolvedValue({
                     supported: false,
                     platform: 'darwin',
                     reason: 'hidden harness',
@@ -341,7 +357,7 @@ describe('SettingsComponent', () => {
             async (platform) => {
                 window.electron = {
                     ...window.electron,
-                    getEmbeddedMpvSupport: jest.fn().mockResolvedValue({
+                    getEmbeddedMpvSupport: vi.fn().mockResolvedValue({
                         supported: true,
                         platform,
                     }),
@@ -363,7 +379,7 @@ describe('SettingsComponent', () => {
                 ((value: EmbeddedMpvSupport) => void) | undefined;
             window.electron = {
                 ...window.electron,
-                getEmbeddedMpvSupport: jest.fn(
+                getEmbeddedMpvSupport: vi.fn(
                     () =>
                         new Promise((resolve) => {
                             resolveSupport = resolve;
@@ -402,9 +418,9 @@ describe('SettingsComponent', () => {
             fixture.destroy();
             epgBridge.supportsImport = false;
             window.electron = {
-                getAppVersion: jest.fn().mockResolvedValue('1.0.0'),
+                getAppVersion: vi.fn().mockResolvedValue('1.0.0'),
                 platform: 'linux',
-                updateSettings: jest.fn().mockResolvedValue(undefined),
+                updateSettings: vi.fn().mockResolvedValue(undefined),
             } as unknown as typeof window.electron;
 
             const partialBridgeFixture =
@@ -495,11 +511,11 @@ describe('SettingsComponent', () => {
         it('keeps external player choices when launch support exists without path settings', () => {
             fixture.destroy();
             window.electron = {
-                getAppVersion: jest.fn().mockResolvedValue('1.0.0'),
-                openInMpv: jest.fn(),
-                openInVlc: jest.fn(),
+                getAppVersion: vi.fn().mockResolvedValue('1.0.0'),
+                openInMpv: vi.fn(),
+                openInVlc: vi.fn(),
                 platform: 'linux',
-                updateSettings: jest.fn().mockResolvedValue(undefined),
+                updateSettings: vi.fn().mockResolvedValue(undefined),
             } as unknown as typeof window.electron;
 
             const launchOnlyBridgeFixture =
@@ -528,7 +544,7 @@ describe('SettingsComponent', () => {
         });
 
         it('opens the playlist folder picker only when the desktop bridge offers one', async () => {
-            const selectFolder = jest.fn().mockResolvedValue('/tmp/recordings');
+            const selectFolder = vi.fn().mockResolvedValue('/tmp/recordings');
             window.electron = {
                 ...window.electron,
                 selectEmbeddedMpvRecordingFolder: selectFolder,

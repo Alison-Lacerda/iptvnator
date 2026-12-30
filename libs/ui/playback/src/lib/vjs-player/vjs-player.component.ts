@@ -54,6 +54,8 @@ import {
     getVideoJsTechVideo,
 } from './vjs-player.types';
 import { VjsVideoElementSession } from './vjs-video-element-session';
+import { watchVjsHevcSegments } from './vjs-hevc-segment-watch';
+import { vjsTimeUpdate } from './vjs-time-update';
 import { VjsHlsWaitState } from './vjs-hls-wait-state';
 import { TranslatePipe } from '@ngx-translate/core';
 import { MatIcon } from '@angular/material/icon';
@@ -101,6 +103,8 @@ export class VjsPlayerComponent implements OnInit, OnChanges, OnDestroy {
     readonly playbackEnded = output<void>();
     readonly playbackStarted = output<void>();
     readonly retryRequested = output<void>();
+    /** HLS video this engine would play as sound only; hls.js can show it. */
+    readonly hevcSegmentsFound = output<void>();
     readonly hlsWait = new VjsHlsWaitState();
     readonly previousEpisodeRequested = output<void>();
     readonly nextEpisodeRequested = output<void>();
@@ -122,6 +126,7 @@ export class VjsPlayerComponent implements OnInit, OnChanges, OnDestroy {
         player: () => this.player,
         isLive: () => this.options().isLive !== false,
         emitPlaybackIssue: (issue) => this.playbackIssue.emit(issue),
+        archiveSeek: () => this.options().archiveSeek,
     });
     private readonly resetCoordinator = new VjsPlayerResetCoordinator({
         player: () => this.player,
@@ -146,7 +151,6 @@ export class VjsPlayerComponent implements OnInit, OnChanges, OnDestroy {
         this.seriesNavigationSignal.set(this.seriesNavigation());
         if (this.sharedControls) {
             this.controlsAdapter.setContext({
-                fitOwner: this.fullscreenTarget,
                 seriesNavigation: this.seriesNavigationSignal,
             });
         }
@@ -156,12 +160,16 @@ export class VjsPlayerComponent implements OnInit, OnChanges, OnDestroy {
             this.mpegTsSession.supports(this.desiredSource),
             this.sharedControls
         );
+        const target = this.target().nativeElement;
+        // Video.js reads the element before it loads the source.
+        target.crossOrigin = this.options().crossOrigin ?? null;
         this.player = this.createVideoJsPlayer(
-            this.target().nativeElement,
+            target,
             vjsOptions,
             this.handlePlayerReady
         ) as unknown as VideoJsPlayer;
-        this.bindPlayerEvents(true);
+        bindVjsPlayerEvents(this.player, true, this.playerEvents);
+        watchVjsHevcSegments(this.player, () => this.hevcSegmentsFound.emit());
         initializeVjsQualitySelector(this.player, this.sharedControls);
         if (!this.sharedControls) {
             this.legacyShortcuts = attachVjsLegacyShortcuts({
@@ -236,7 +244,7 @@ export class VjsPlayerComponent implements OnInit, OnChanges, OnDestroy {
         this.mpegTsSession.destroy();
         this.videoSession.destroy();
         if (this.player) {
-            this.bindPlayerEvents(false);
+            bindVjsPlayerEvents(this.player, false, this.playerEvents);
             this.player.dispose();
         }
     }
@@ -264,9 +272,9 @@ export class VjsPlayerComponent implements OnInit, OnChanges, OnDestroy {
 
     private readonly handleLoadedMetadata = () => {
         this.bindCurrentTechVideo();
-        if (this.startTime() > 0) {
-            this.player.currentTime(this.startTime());
-        }
+        this.mpegTsSession.resumeAt(this.startTime(), (seconds) =>
+            this.player.currentTime(seconds)
+        );
         this.playbackIssue.emit(null);
         this.legacyTracks?.bind();
         logVjsAudioTracks(this.player);
@@ -281,25 +289,23 @@ export class VjsPlayerComponent implements OnInit, OnChanges, OnDestroy {
             getVideoJsTechVideo(this.player) ??
             this.target().nativeElement;
         this.mpegTsSession.syncDuration();
+        // A failed seek never ticks; recovery resumes from its target.
+        if (video.seeking) this.handleTimeUpdate();
         this.playbackIssue.emit(
             createVideoJsPlaybackDiagnostic(this.player, source, video)
         );
     };
 
     private readonly handleVolumeChange = () => {
-        if (this.resetCoordinator.shouldSuppressVolumeChange()) {
-            return;
-        }
+        if (this.resetCoordinator.shouldSuppressVolumeChange()) return;
         const currentVolume = this.player.volume() ?? this.volume();
         localStorage.setItem('volume', currentVolume.toString());
     };
 
     private readonly handleTimeUpdate = () => {
-        this.timeUpdate.emit({
-            currentTime: this.player.currentTime() ?? 0,
-            duration: this.player.duration() ?? 0,
-            playing: !this.player.paused() && !this.player.seeking(),
-        });
+        this.timeUpdate.emit(
+            vjsTimeUpdate(this.player, this.mpegTsSession, this.desiredSource)
+        );
     };
 
     private readonly handlePlayerReset = () => {
@@ -310,8 +316,13 @@ export class VjsPlayerComponent implements OnInit, OnChanges, OnDestroy {
         this.restoreDesiredSourceAfterReset(true);
     };
 
-    private readonly handlePauseForReset = () => {
-        this.resetCoordinator.handlePause();
+    private readonly playerEvents = {
+        loadedmetadata: this.handleLoadedMetadata,
+        error: this.handleVideoJsError,
+        volumechange: this.handleVolumeChange,
+        timeupdate: this.handleTimeUpdate,
+        pause: () => this.resetCoordinator.handlePause(),
+        playerreset: this.handlePlayerReset,
     };
 
     private changeSource(source: VideoPlayerSource | null): void {
@@ -328,9 +339,7 @@ export class VjsPlayerComponent implements OnInit, OnChanges, OnDestroy {
             return;
         }
 
-        if (this.resetCoordinator.cancelPendingReset()) {
-            return;
-        }
+        if (this.resetCoordinator.cancelPendingReset()) return;
         this.player.src(source);
         const video = this.videoSession.video();
         if (video) this.hlsWait.bind(video, source);
@@ -398,6 +407,7 @@ export class VjsPlayerComponent implements OnInit, OnChanges, OnDestroy {
                     adapter: this.controlsAdapter,
                     isLive: () => this.options().isLive !== false,
                     showCaptions: () => this.showCaptions(),
+                    timeline: () => this.mpegTsSession.timeline(),
                 });
                 this.controlsBridge.attach(video);
             } else {
@@ -416,16 +426,5 @@ export class VjsPlayerComponent implements OnInit, OnChanges, OnDestroy {
             showCaptions: () => this.showCaptions(),
         });
         this.legacyTracks.bind();
-    }
-
-    private bindPlayerEvents(bind: boolean): void {
-        bindVjsPlayerEvents(this.player, bind, {
-            loadedmetadata: this.handleLoadedMetadata,
-            error: this.handleVideoJsError,
-            volumechange: this.handleVolumeChange,
-            timeupdate: this.handleTimeUpdate,
-            pause: this.handlePauseForReset,
-            playerreset: this.handlePlayerReset,
-        });
     }
 }

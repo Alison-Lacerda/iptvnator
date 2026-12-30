@@ -15,9 +15,7 @@ import { buildSettingsSectionNavItems } from './settings-options';
  * below catches future rename/copy-paste regressions before they ship.
  */
 describe('buildSettingsSectionNavItems', () => {
-    // Anchor on the Nx workspace root (Jest runs from there); avoids
-    // depending on __dirname which isn't defined under the project's
-    // ESM Jest preset.
+    // Resolve the template from the workspace root used by the Nx test target.
     const settingsDir = resolve(
         process.cwd(),
         'libs/workspace/settings/feature/src/lib'
@@ -123,6 +121,7 @@ describe('buildSettingsSectionNavItems', () => {
             'general',
             'appearance',
             'playback',
+            'proxy',
             'epg',
             'dashboard',
             'tmdb',
@@ -130,11 +129,26 @@ describe('buildSettingsSectionNavItems', () => {
             'android-device',
             'remote-control',
             'profiles',
+            'labs',
+            'explore',
             'server',
             'storage',
             'backup',
             'about',
         ]);
+    });
+
+    it('shows a lab options page only while that lab is on', () => {
+        const visible = (explore?: boolean) =>
+            buildSettingsSectionNavItems({
+                supportsEpg: true,
+                supportsRemoteControl: true,
+                supportsServerStorage: true,
+                labs: { explore },
+            }).find((item) => item.id === 'explore')?.visible;
+
+        expect(visible()).toBe(false);
+        expect(visible(true)).toBe(true);
     });
 
     it('shows Storage only where the desktop bridge measures disk usage', () => {
@@ -145,6 +159,19 @@ describe('buildSettingsSectionNavItems', () => {
                 supportsServerStorage: true,
                 supportsStorageUsage,
             }).find((item) => item.id === 'storage')?.visible;
+
+        expect(visible(true)).toBe(true);
+        expect(visible(false)).toBe(false);
+    });
+
+    it('shows Proxy only in the desktop shell', () => {
+        const visible = (supportsDesktop: boolean) =>
+            buildSettingsSectionNavItems({
+                supportsEpg: true,
+                supportsRemoteControl: true,
+                supportsServerStorage: true,
+                supportsDesktop,
+            }).find((item) => item.id === 'proxy')?.visible;
 
         expect(visible(true)).toBe(true);
         expect(visible(false)).toBe(false);
@@ -163,6 +190,8 @@ describe('buildSettingsSectionNavItems', () => {
         expect(groupOf('appearance')).toBe('app');
         expect(groupOf('tmdb')).toBe('library');
         expect(groupOf('remote-control')).toBe('devices');
+        expect(groupOf('labs')).toBe('labs');
+        expect(groupOf('explore')).toBe('labs');
         expect(groupOf('server')).toBe('data');
         expect(groupOf('backup')).toBe('data');
         expect(groupOf('about')).toBeUndefined();

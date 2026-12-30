@@ -68,12 +68,20 @@ interface StateViewButton {
 export class StateViewComponent {
     readonly variant = input<StateVariant>('empty');
     readonly size = input<StateSize>('page');
+    /** Small standby illustration for a panel inside a populated page. */
+    readonly mascot = input<
+        'programme' | 'episodes' | 'favorite-folder' | 'no-results' | null
+    >(null);
     /** A Material icon name; defaults to the variant's icon. */
     readonly icon = input<string | null | undefined>(undefined);
     readonly heading = input.required<string>();
     readonly description = input<string | null | undefined>(undefined);
-    /** The heading level; defaults to 2 on a page and 3 in a panel. */
-    readonly headingLevel = input<2 | 3 | 4 | null>(null);
+    /**
+     * The heading level. The default 2 never skips a level below the
+     * screen's h1; pass 3 or 4 under a section heading, and 1 only where the
+     * state is the whole screen and nothing else names it.
+     */
+    readonly headingLevel = input<1 | 2 | 3 | 4>(2);
 
     /** Leads with a Retry button on an `error` or `offline` state. */
     readonly retryable = input(false);
@@ -90,9 +98,6 @@ export class StateViewComponent {
 
     readonly resolvedIcon = computed(
         () => this.icon() || STATE_VIEW_DEFAULT_ICONS[this.variant()]
-    );
-    readonly resolvedHeadingLevel = computed(
-        () => this.headingLevel() ?? (this.size() === 'page' ? 2 : 3)
     );
     /** Errors interrupt; the other states describe what is on screen. */
     readonly role = computed(() =>

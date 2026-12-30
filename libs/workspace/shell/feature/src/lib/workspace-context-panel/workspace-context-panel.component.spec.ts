@@ -17,6 +17,7 @@ import {
     RuntimeCapabilitiesService,
     SourceActivityService,
 } from '@iptvnator/services';
+import { setActivePersonalScope } from '@iptvnator/services/profiles/active-scope';
 import { WorkspaceContextPanelComponent } from './workspace-context-panel.component';
 import { WorkspaceShellSearchSyncService } from '../workspace-shell/services/workspace-shell-search-sync.service';
 
@@ -85,6 +86,7 @@ describe('WorkspaceContextPanelComponent', () => {
     const xtreamIsContentBlocked = signal(false);
 
     const xtreamStore = {
+        currentPlaylist: signal<{ id: string } | null>(null),
         getCategoriesBySelectedType: xtreamCategories,
         getCategoryItemCounts: xtreamCategoryItemCounts,
         selectedCategoryId: xtreamSelectedCategoryId,
@@ -157,6 +159,7 @@ describe('WorkspaceContextPanelComponent', () => {
         xtreamCategoryItemCounts.set(new Map());
         xtreamSelectedCategoryId.set(null);
         xtreamIsContentBlocked.set(false);
+        xtreamStore.currentPlaylist.set({ id: 'playlist-1' });
         xtreamSelectedTypeContentState.set('loading');
         xtreamImportPhase.set('loading-live');
         xtreamIsImporting.set(true);
@@ -235,7 +238,7 @@ describe('WorkspaceContextPanelComponent', () => {
         fixture.detectChanges();
 
         const countPlaceholders = fixture.nativeElement.querySelectorAll(
-            '.item-count--loading'
+            '.category-item .item-count--loading'
         );
         const categoryButtons = Array.from(
             fixture.nativeElement.querySelectorAll('.category-item')
@@ -273,9 +276,7 @@ describe('WorkspaceContextPanelComponent', () => {
 
         const actions = () =>
             Array.from(
-                fixture.nativeElement.querySelectorAll(
-                    '.context-header__action'
-                )
+                fixture.nativeElement.querySelectorAll('.rail-header__action')
             ) as HTMLButtonElement[];
         expect(actions()).toHaveLength(3);
         expect(actions().every((button) => button.disabled)).toBe(true);
@@ -297,7 +298,7 @@ describe('WorkspaceContextPanelComponent', () => {
         fixture.detectChanges();
 
         const countPlaceholders = fixture.nativeElement.querySelectorAll(
-            '.item-count--loading'
+            '.category-item .item-count--loading'
         );
         const categoryButtons = Array.from(
             fixture.nativeElement.querySelectorAll('.category-item')
@@ -325,7 +326,7 @@ describe('WorkspaceContextPanelComponent', () => {
 
         const countTexts = Array.from(
             (fixture.nativeElement as HTMLElement).querySelectorAll(
-                '.item-count'
+                '.category-item .item-count'
             )
         ).map((element: Element) => element.textContent?.trim());
         const categoryButtons = Array.from(
@@ -350,6 +351,25 @@ describe('WorkspaceContextPanelComponent', () => {
             'vod',
             2,
         ]);
+
+        // The first row stands for "no category": current until one is
+        // picked, it carries the total and clears the selection.
+        const allRow = () =>
+            fixture.nativeElement.querySelector(
+                '.category-all-row'
+            ) as HTMLButtonElement;
+        expect(allRow().getAttribute('aria-current')).toBe('true');
+        expect(allRow().textContent).toContain('All Categories');
+        expect(allRow().querySelector('.item-count')?.textContent).toContain(
+            '3'
+        );
+        xtreamSelectedCategoryId.set(2);
+        fixture.detectChanges();
+        expect(allRow().getAttribute('aria-current')).toBeNull();
+
+        allRow().click();
+
+        expect(xtreamStore.setSelectedCategory).toHaveBeenLastCalledWith(null);
     });
 
     it('keeps xtream categories in server order by default and sorts them from the menu modes', () => {
@@ -443,53 +463,23 @@ describe('WorkspaceContextPanelComponent', () => {
         }
     );
 
-    it('uses translated category sort labels and distinct mode icons', () => {
+    it('shows the category sort mode as the sort action icon', () => {
         fixture.componentRef.setInput('section', 'vod');
         xtreamSelectedTypeContentState.set('ready');
         fixture.detectChanges();
 
-        const sortButton = Array.from(
-            fixture.nativeElement.querySelectorAll('.context-header__action')
-        ).at(1) as HTMLButtonElement | undefined;
+        const sortButton = () =>
+            fixture.nativeElement.querySelector(
+                '[data-test-id="category-rail-sort"]'
+            ) as HTMLButtonElement;
 
-        expect(sortButton?.getAttribute('aria-label')).toBe('Sort categories');
-        expect(fixture.componentInstance.categorySortLabelKey()).toBe(
-            'WORKSPACE.SORT_SERVER'
-        );
-        expect(fixture.componentInstance.categorySortIcon()).toBe('dns');
-        expect(
-            fixture.componentInstance.categorySortOptions.map((option) => ({
-                mode: option.mode,
-                translationKey: option.translationKey,
-                icon: option.icon,
-            }))
-        ).toEqual([
-            {
-                mode: 'server',
-                translationKey: 'WORKSPACE.SORT_SERVER',
-                icon: 'dns',
-            },
-            {
-                mode: 'name-asc',
-                translationKey: 'WORKSPACE.SORT_NAME_ASC',
-                icon: 'sort_by_alpha',
-            },
-            {
-                mode: 'name-desc',
-                translationKey: 'WORKSPACE.SORT_NAME_DESC',
-                icon: 'arrow_downward',
-            },
-        ]);
+        expect(sortButton().getAttribute('aria-label')).toBe('Sort categories');
+        expect(sortButton().textContent?.trim()).toBe('dns');
 
         fixture.componentInstance.setCategorySortMode('name-desc');
         fixture.detectChanges();
 
-        expect(fixture.componentInstance.categorySortLabelKey()).toBe(
-            'WORKSPACE.SORT_NAME_DESC'
-        );
-        expect(fixture.componentInstance.categorySortIcon()).toBe(
-            'arrow_downward'
-        );
+        expect(sortButton().textContent?.trim()).toBe('arrow_downward');
     });
 
     it('applies the category sort menu modes to stalker categories', () => {
@@ -707,7 +697,7 @@ describe('WorkspaceContextPanelComponent', () => {
             fixture.componentRef.setInput('presentation', 'popover');
             fixture.detectChanges();
             expect(fixture.componentInstance.focusTarget()).toBe(
-                fixture.nativeElement.querySelector('.context-header__action')
+                fixture.nativeElement.querySelector('.rail-header__action')
             );
 
             // Nothing loaded yet: no control at all, the caller falls back.
@@ -961,7 +951,7 @@ describe('WorkspaceContextPanelComponent', () => {
         fixture.detectChanges();
 
         const title = fixture.nativeElement.querySelector(
-            '.context-header h2'
+            '.rail-header__title'
         ) as HTMLElement;
         const categoryButton = fixture.nativeElement.querySelector(
             '.category-item'
@@ -1114,6 +1104,16 @@ describe('WorkspaceContextPanelComponent', () => {
         ).not.toBeNull();
     });
 
+    it('keeps stale ready counts from opening another Xtream source', () => {
+        fixture.componentRef.setInput('section', 'vod');
+        xtreamSelectedTypeContentState.set('ready');
+        const canManage = fixture.componentInstance.canManageXtreamCategories;
+        xtreamStore.currentPlaylist.set(null);
+        expect(canManage()).toBe(false);
+        xtreamStore.currentPlaylist.set({ id: 'other' });
+        expect(canManage()).toBe(false);
+    });
+
     it('opens no Xtream category dialog when the route changed while the PIN was asked', async () => {
         fixture.componentRef.setInput('context', {
             provider: 'xtreams',
@@ -1147,22 +1147,17 @@ describe('WorkspaceContextPanelComponent', () => {
     });
 
     it.each([
-        { desktop: false, switched: false },
-        { desktop: true, switched: false },
-        { desktop: true, switched: true },
+        { desktop: false, linked: false, switched: false },
+        { desktop: true, linked: false, switched: false },
+        { desktop: true, linked: true, switched: false },
+        { desktop: true, linked: true, switched: true },
     ])(
-        'refreshes the original catalog after saving categories ($desktop, $switched)',
-        async ({ desktop, switched }) => {
-            fixture.componentRef.setInput('context', {
-                provider: 'xtreams',
-                playlistId: 'xtream-1',
-            });
+        'refreshes the original catalog after saving categories ($desktop, $linked, $switched)',
+        async ({ desktop, linked, switched }) => {
             fixture.componentRef.setInput('section', 'live');
+            xtreamSelectedTypeContentState.set('ready');
             fixture.detectChanges();
             const component = fixture.componentInstance;
-            Object.defineProperty(component, 'canManageXtreamCategories', {
-                value: () => true,
-            });
             jest.spyOn(
                 TestBed.inject(RuntimeCapabilitiesService),
                 'supportsXtreamSqliteDataSource',
@@ -1174,11 +1169,15 @@ describe('WorkspaceContextPanelComponent', () => {
             ).mockResolvedValue(true);
             component.loadXtreamCategoryDialog = async () =>
                 class DialogStub {};
-            dialog.open.mockReturnValueOnce({ afterClosed: () => of(true) });
+            const saved = linked ? { remoteSelectionSaved: true } : true;
+            dialog.open.mockReturnValueOnce({ afterClosed: () => of(saved) });
             const activity = TestBed.inject(SourceActivityService);
-            const release = activity.begin(['xtream-1']);
+            const whenIdle = jest.spyOn(activity, 'runWhenIdle');
+            const release = activity.begin(['playlist-1']);
             try {
                 await component.openManageCategories();
+                const isCurrent = dialog.open.mock.calls[0][1].data.isCurrent;
+                expect(isCurrent()).toBe(true);
                 expect(xtreamStore.reloadCategories).toHaveBeenCalledTimes(
                     desktop ? 0 : 1
                 );
@@ -1187,17 +1186,24 @@ describe('WorkspaceContextPanelComponent', () => {
                         provider: 'xtreams',
                         playlistId: 'xtream-2',
                     });
+                    expect(isCurrent()).toBe(false);
+                } else if (!desktop) {
+                    setActivePersonalScope(
+                        'profile:aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'
+                    );
+                    setActivePersonalScope('shared');
+                    expect(isCurrent()).toBe(false);
                 }
             } finally {
                 release();
             }
-            await Promise.resolve();
+            if (desktop) await whenIdle.mock.results[0].value;
 
             expect(xtreamStore.reloadCategories).toHaveBeenCalledTimes(
                 switched ? 0 : 1
             );
             expect(xtreamStore.reloadCachedContent).toHaveBeenCalledTimes(
-                desktop ? 0 : 1
+                switched || (desktop && !linked) ? 0 : 1
             );
 
             expect(dialog.open).toHaveBeenCalledWith(

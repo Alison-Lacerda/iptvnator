@@ -7,7 +7,7 @@
             <div class="header sticky-header">
                 <div class="header-top">
                     <div class="header-left">
-                        <h2>{{ title() | translate }}</h2>
+                        <h1>{{ title() | translate }}</h1>
 
                         <!-- Filters slot -->
                         <div class="type-filters">
@@ -19,8 +19,10 @@
                         @if (showResultsCount() && resultsCount() > 0) {
                             <div class="results-count">
                                 {{
-                                    'PORTALS.SEARCH_VIEW.RESULTS_FOUND'
-                                        | translate: { count: resultsCount() }
+                                    (resultsCount() === 1
+                                        ? 'PORTALS.SEARCH_VIEW.RESULTS_FOUND_ONE'
+                                        : 'PORTALS.SEARCH_VIEW.RESULTS_FOUND'
+                                    ) | translate: { count: resultsCount() }
                                 }}
                             </div>
                         }
@@ -44,7 +46,9 @@
                 [infiniteThresholdPx]="nearEndThresholdPx()"
                 (infiniteLoadMore)="nearEnd.emit()"
             >
-                <ng-content select="[results-prefix]" />
+                <div class="results-prefix">
+                    <ng-content select="[results-prefix]" />
+                </div>
                 @if (isLoading()) {
                     <div class="loading-state">
                         <mat-spinner diameter="40" />
@@ -67,8 +71,10 @@
                     <!-- Results slot -->
                     <ng-content select="[results]" />
                 } @else if (showNoResults) {
-                    <app-state-view
-                        variant="no-results"
+                    <app-standby-view
+                        role="status"
+                        mascot="no-results"
+                        [plate]="title() | translate"
                         [heading]="
                             'PORTALS.SEARCH_VIEW.NO_RESULTS_FOR'
                                 | translate: { term: searchTerm() }
@@ -77,10 +83,15 @@
                             'PORTALS.EMPTY_LIST_VIEW.NO_SEARCH_RESULTS'
                                 | translate
                         "
-                    />
+                    >
+                        <!-- Ways to widen the search the host knows about. -->
+                        <ng-content select="[no-results-actions]" />
+                    </app-standby-view>
                 } @else if (showInitialState) {
-                    <app-state-view
-                        icon="search"
+                    <app-standby-view
+                        role="status"
+                        mascot="search"
+                        [plate]="title() | translate"
                         [heading]="
                             'PORTALS.SEARCH_VIEW.INITIAL_TITLE' | translate
                         "

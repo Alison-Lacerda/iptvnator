@@ -1,8 +1,12 @@
+import type { compileSearchCategoryPolicy } from './search-category-selection';
 import {
     Channel,
+    channelHiddenTest,
     GLOBAL_SEARCH_CONTENT_TYPES,
     GLOBAL_SEARCH_RESULT_SOURCES,
+    isChannelVisibilityState,
     M3uGlobalSearchResult,
+    m3uChannelIdentity,
 } from '@iptvnator/shared/interfaces';
 import { scoreSearchTextMatch } from './content-search.util';
 import type { M3uPlaylistSearchRow } from './m3u-global-search';
@@ -22,8 +26,13 @@ interface ParsedM3uPlaylistItems {
     items?: unknown;
 }
 
-interface ParsedM3uPlaylistPayload {
+/** The fields of an M3U document that hide channels. */
+export interface M3uHiddenFields {
     hiddenGroupTitles?: unknown;
+    channelVisibility?: unknown;
+}
+
+interface ParsedM3uPlaylistPayload extends M3uHiddenFields {
     playlist?: ParsedM3uPlaylistItems;
     items?: unknown;
 }
@@ -40,6 +49,19 @@ export function asStringArray(value: unknown): string[] {
     return value
         .map((item) => normalizeSearchText(item))
         .filter((item) => item.length > 0);
+}
+
+export function m3uVisibilityTests(fields: M3uHiddenFields | null | undefined) {
+    const groups = new Set(asStringArray(fields?.hiddenGroupTitles));
+    const state = fields?.channelVisibility;
+    const hiddenByIdentity = isChannelVisibilityState(state)
+        ? channelHiddenTest(state)
+        : null;
+    return {
+        groupHidden: (channel: Channel) => groups.has(channel.group.title),
+        channelHidden: (channel: Channel) =>
+            hiddenByIdentity?.(m3uChannelIdentity(channel)) ?? false,
+    };
 }
 
 export function parseM3uPlaylistPayload(
@@ -59,7 +81,18 @@ export function parseM3uPlaylistPayload(
     }
 }
 
-function normalizeM3uChannel(value: unknown): Channel | null {
+/** Historical search presentation trims group names; retain raw exact category
+ * identity separately for synchronized selection, including a genuine ''. */
+export interface IndexedM3uChannel extends Channel {
+    // Older exact-group indices stored null for absent groups.
+    readonly categoryGroupId: string | null;
+}
+
+interface NormalizedM3uChannel extends IndexedM3uChannel {
+    readonly categoryGroupId: string;
+}
+
+function normalizeM3uChannel(value: unknown): NormalizedM3uChannel | null {
     if (!value || typeof value !== 'object') {
         return null;
     }
@@ -78,6 +111,8 @@ function normalizeM3uChannel(value: unknown): Channel | null {
         group: {
             title: normalizeSearchText(source.group?.title),
         },
+        categoryGroupId:
+            typeof source.group?.title === 'string' ? source.group.title : '',
         tvg: {
             id: normalizeSearchText(source.tvg?.id),
             name: normalizeSearchText(source.tvg?.name),
@@ -99,7 +134,7 @@ function normalizeM3uChannel(value: unknown): Channel | null {
 
 export function getM3uPayloadChannels(
     payload: ParsedM3uPlaylistPayload
-): Channel[] {
+): NormalizedM3uChannel[] {
     const items = Array.isArray(payload.playlist?.items)
         ? payload.playlist?.items
         : Array.isArray(payload.items)
@@ -108,13 +143,10 @@ export function getM3uPayloadChannels(
 
     return items
         .map((item) => normalizeM3uChannel(item))
-        .filter((item): item is Channel => item !== null);
+        .filter((item): item is NormalizedM3uChannel => item !== null);
 }
 
-function scoreM3uChannel(
-    channel: Channel,
-    searchTerm: string
-): number | null {
+function scoreM3uChannel(channel: Channel, searchTerm: string): number | null {
     const scores = [
         scoreSearchTextMatch(channel.name, searchTerm),
         scoreSearchTextMatch(channel.tvg.name, searchTerm),
@@ -126,8 +158,14 @@ function scoreM3uChannel(
 
 export function toM3uGlobalSearchResult(
     row: Pick<M3uPlaylistSearchRow, 'id' | 'name'>,
-    channel: Channel
+    indexed: Channel | IndexedM3uChannel,
+    exactGroup: boolean
 ): M3uGlobalSearchResult {
+    const { categoryGroupId, ...legacy } = indexed as IndexedM3uChannel;
+    const channel: Channel =
+        exactGroup && typeof categoryGroupId === 'string'
+            ? { ...legacy, group: { title: categoryGroupId } }
+            : legacy;
     return {
         source_type: GLOBAL_SEARCH_RESULT_SOURCES.M3u,
         content_type: GLOBAL_SEARCH_CONTENT_TYPES.Live,
@@ -153,7 +191,8 @@ export function buildScoredM3uGlobalSearchResults(
     rows: readonly M3uPlaylistSearchRow[],
     searchTerm: string,
     excludeHidden = false,
-    maxResults: number
+    maxResults: number,
+    selection?: ReturnType<typeof compileSearchCategoryPolicy>
 ): ScoredM3uGlobalSearchResult[] {
     const results: ScoredM3uGlobalSearchResult[] = [];
 
@@ -164,11 +203,20 @@ export function buildScoredM3uGlobalSearchResults(
         }
 
         const fields = parseM3uPlaylistPayload(row.documentMeta ?? null);
-        const hiddenGroups = new Set(
-            asStringArray((fields ?? payload).hiddenGroupTitles)
-        );
+        const visibility = m3uVisibilityTests(fields ?? payload);
         for (const channel of getM3uPayloadChannels(payload)) {
-            if (excludeHidden && hiddenGroups.has(channel.group.title)) {
+            if (
+                (excludeHidden && visibility.channelHidden(channel)) ||
+                (selection
+                    ? !selection(
+                          row.id,
+                          'm3u',
+                          'live',
+                          channel.categoryGroupId,
+                          visibility.groupHidden(channel)
+                      )
+                    : excludeHidden && visibility.groupHidden(channel))
+            ) {
                 continue;
             }
 
@@ -178,7 +226,11 @@ export function buildScoredM3uGlobalSearchResults(
             }
 
             results.push({
-                result: toM3uGlobalSearchResult(row, channel),
+                result: toM3uGlobalSearchResult(
+                    row,
+                    channel,
+                    Boolean(selection)
+                ),
                 score,
             });
 

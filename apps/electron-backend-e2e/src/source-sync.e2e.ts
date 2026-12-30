@@ -1,9 +1,11 @@
+import { addTextSource, browserClient, frontendUrl } from './source-sync-browser';
+import { verifyCategorySync } from './source-sync-categories';
 import { setSourceStateWriteFailure } from './source-sync-sqlite-fault';
 import { verifySharedStalkerSessionEditing } from './source-sync-stalker-session';
 import { verifyDelayedSharedM3uRefresh } from './source-sync-m3u-refresh';
 import { verifySourceRestartStopsPlayer } from './source-sync-player-restart';
 import { expectSourceNoticeTypography } from './source-sync-typography';
-import { test, expect, type Page } from '@playwright/test';
+import { test, expect } from '@playwright/test';
 import {
     mkdtempSync,
     rmSync,
@@ -34,7 +36,9 @@ import {
     startAndConfirmPlayback,
 } from './playable-stream-fixture';
 
-const frontendUrl = `http://localhost:${process.env['SOURCE_SYNC_WEB_PORT'] ?? '4307'}`;
+// Nothing saved is the standby screen ("No favorites yet"); with folders or
+// another tab holding items the live list says "No live TV favorites yet".
+const EMPTY_FAVORITES_HEADING = /^No (live TV )?favorites yet$/;
 
 test.skip(
     process.env['IPTVNATOR_E2E_SOURCE_SYNC'] !== '1',
@@ -58,49 +62,6 @@ test('retains a confirmed shared Stalker edit session across Electron restart @e
 }) => {
     await verifySharedStalkerSessionEditing(request);
 });
-
-async function browserClient(page: Page, apiUrl: string, token = '') {
-    await page.route('**/assets/app-config.js', (route) =>
-        route.fulfill({
-            contentType: 'application/javascript',
-            body: `window.__IPTVNATOR_CONFIG__ = ${JSON.stringify({ BACKEND_URL: apiUrl })};`,
-        })
-    );
-    if (token) {
-        const { instanceId } = await (
-            await fetch(`${apiUrl}/v1/instance`)
-        ).json();
-        await page.addInitScript(
-            ({ apiUrl, instanceId, token }) =>
-                sessionStorage.setItem(
-                    `iptvnator:server-token:${JSON.stringify([apiUrl, instanceId])}`,
-                    token
-                ),
-            { apiUrl, instanceId, token }
-        );
-    }
-    await page.goto(`${frontendUrl}/workspace/sources`);
-    await expect(
-        page.locator('[data-test-id="header-add-source"]')
-    ).toBeVisible();
-}
-
-async function addTextSource(page: Page, title: string) {
-    await page.locator('[data-test-id="header-add-source"]').click();
-    const dialog = page.locator('mat-dialog-container');
-    await dialog.getByRole('radio', { name: /file/i }).click();
-    await dialog.locator('input[type="file"]').setInputFiles({
-        name: `${title}.m3u`,
-        mimeType: 'audio/x-mpegurl',
-        buffer: Buffer.from(
-            `#EXTM3U\n#EXTINF:-1,${title}\nhttps://streams.example.test/shared.ts`
-        ),
-    });
-    await dialog
-        .getByRole('button', { name: 'Add source', exact: true })
-        .click();
-    await expect(dialog).toBeHidden();
-}
 
 test('withholds native import credentials after an instance mismatch and verifies recovery anonymously @electron', async () => {
     const directory = mkdtempSync(join(tmpdir(), 'iptvnator-sync-identity-'));
@@ -303,7 +264,7 @@ for (const failReceipt of [false, true]) {
                     .getByRole('link', { name: 'Connectivity' })
                     .click();
                 await expect(
-                    page.getByTestId('source-server-connect')
+                    page.getByTestId('library-edit')
                 ).toBeVisible();
                 await expect(
                     page.getByTestId('settings-section-about')
@@ -732,6 +693,27 @@ test('authenticates the PWA and retains its isolated source cache while NAS is o
     }
 });
 
+test('shares linked category selections across PWA and Electron @web @electron @xtream @m3u', async ({
+    browser,
+    request,
+}, testInfo) => {
+    await resetMockServers(request, ['xtream']);
+    const token = 'synthetic-selection-token';
+    const server = await startSourceSyncServer(token);
+    const context = await browser.newContext({
+        serviceWorkers: 'block',
+        locale: 'en-US',
+    });
+    try {
+        const page = await context.newPage();
+        await browserClient(page, server.apiUrl, token);
+        await verifyCategorySync(page, server.apiUrl, token, testInfo);
+    } finally {
+        await context.close();
+        await server.close();
+    }
+});
+
 test('opens shared Xtream and Stalker sources on PWA and independent Electron profiles @web @electron @xtream @stalker', async ({
     browser,
     request,
@@ -905,6 +887,8 @@ test('imports original browser sources once and returns to the preserved local l
         ).toHaveCount(0);
         await openSettings(page);
         await openSettingsSection(page, 'server');
+        await expect(page.getByTestId('library-local')).toContainText('Sources · 1');
+        await expect(page.getByTestId('library-server')).toContainText('Sources · 0');
         await page.getByTestId('source-server-import').click();
         await expect(page.locator('app-settings-server-section li')).toHaveText(
             ['Retained local source']
@@ -923,9 +907,9 @@ test('imports original browser sources once and returns to the preserved local l
         ).json();
         expect(inventory.entries).toHaveLength(1);
         await page
-            .getByRole('button', { name: 'Disconnect', exact: true })
+            .getByTestId('source-server-disconnect')
             .click();
-        await expect(page.getByTestId('source-server-connect')).toBeVisible();
+        await expect(page.getByTestId('library-select')).toBeVisible();
         await openSources(page);
         await expect(
             page.getByText('Retained local source', { exact: true }).first()
@@ -999,8 +983,7 @@ test('keeps standalone pending favorites out of a server profile with the same s
         await openWorkspaceSection(page, 'Global favorites');
         await expect(
             page.getByRole('heading', {
-                name: 'No live TV favorites yet',
-                exact: true,
+                name: EMPTY_FAVORITES_HEADING,
             })
         ).toBeVisible();
         expect(

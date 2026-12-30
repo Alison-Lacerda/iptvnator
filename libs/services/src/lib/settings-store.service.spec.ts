@@ -1,3 +1,4 @@
+import { EPG_RUNTIME_BACKEND } from './epg-runtime-backend.token';
 import { EpgPreferencesService } from './epg-preferences.service';
 import { EpgSourceSettingsService } from './epg-source-settings.service';
 import { type DestroyableInjector, Injector } from '@angular/core';
@@ -52,6 +53,10 @@ describe('SettingsStore dashboard rail settings', () => {
                 SettingsStore,
                 EpgSourceSettingsService,
                 {
+                    provide: EPG_RUNTIME_BACKEND,
+                    useValue: () => window.electron,
+                },
+                {
                     provide: StorageMap,
                     useValue: storage,
                 },
@@ -60,6 +65,80 @@ describe('SettingsStore dashboard rail settings', () => {
     });
 
     afterEach(() => injector.destroy());
+
+    it('keeps a Labs opt-out and migrates it to Playback on the next save', async () => {
+        storage.get.mockReturnValueOnce(
+            of({ labs: { miniPlayer: false, sports: true } })
+        );
+        const store = injector.get(SettingsStore);
+        expect(store.miniPlayerEnabled?.()).toBe(true);
+        await store.loadSettings();
+        expect(store.miniPlayerEnabled?.()).toBe(false);
+
+        await store.updateSettings({ showCaptions: true });
+        const saved = storage.set.mock.calls[0][1];
+        expect(saved.miniPlayerEnabled).toBe(false);
+        expect(saved.labs.sports).toBe(true);
+        expect(saved.labs).not.toHaveProperty('miniPlayer');
+    });
+
+    it.each([
+        {
+            stored: { miniPlayerEnabled: false, labs: { miniPlayer: true } },
+            expected: false,
+        },
+        {
+            stored: { miniPlayerEnabled: true, labs: { miniPlayer: false } },
+            expected: true,
+        },
+        { stored: { labs: { miniPlayer: true } }, expected: true },
+        { stored: { labs: { miniPlayer: 'false' } }, expected: true },
+        { stored: { labs: { sports: false } }, expected: true },
+        { stored: { miniPlayerEnabled: false }, expected: false },
+        { stored: {}, expected: true },
+    ])(
+        'loads the mini player preference from $stored',
+        async ({ stored, expected }) => {
+            storage.get.mockReturnValueOnce(of(stored));
+            const store = injector.get(SettingsStore);
+            await store.loadSettings();
+            expect(store.miniPlayerEnabled?.()).toBe(expected);
+        }
+    );
+
+    it('carries the old Stalker catalog switch over to its lab', async () => {
+        storedSettings = { stalkerLocalCatalog: true };
+        const store = injector.get(SettingsStore);
+        expect(store.stalkerCatalogLab()).toBe(false);
+
+        await store.loadSettings();
+
+        expect(store.stalkerCatalogLab()).toBe(true);
+        expect(store.resolvedLabs().stalkerCatalog).toBe(true);
+    });
+
+    it('keeps the Stalker catalog lab off once it was switched off there', async () => {
+        storedSettings = {
+            stalkerLocalCatalog: true,
+            labs: { stalkerCatalog: false },
+        } as never;
+        const store = injector.get(SettingsStore);
+
+        await store.loadSettings();
+
+        expect(store.stalkerCatalogLab()).toBe(false);
+    });
+
+    it('carries the old web catch-up switch over to its lab', async () => {
+        storedSettings = { webXtreamCatchUp: true };
+        const store = injector.get(SettingsStore);
+        expect(store.webCatchUpLab()).toBe(false);
+
+        await store.loadSettings();
+
+        expect(store.webCatchUpLab()).toBe(true);
+        expect(store.resolvedLabs().webCatchUp).toBe(true);
+    });
 
     it('reflects a committed TMDB transfer without writing settings again', async () => {
         storedSettings = {
@@ -239,6 +318,68 @@ describe('SettingsStore dashboard rail settings', () => {
             expect(injector.get(EpgPreferencesService).enabled()).toBe(true);
         } finally {
             releaseDisable();
+            window.electron = originalBridge;
+        }
+    });
+
+    it('reports the saved player to the desktop main process on load and on change', async () => {
+        const originalBridge = window.electron;
+        const updateSettings = jest.fn().mockResolvedValue(undefined);
+        window.electron = {
+            ...originalBridge,
+            updateSettings,
+        } as typeof window.electron;
+        try {
+            storedSettings = { player: VideoPlayer.Html5Player };
+            const store = injector.get(SettingsStore);
+            await store.loadSettings();
+            expect(updateSettings.mock.calls).toEqual([
+                [{ player: VideoPlayer.Html5Player }],
+            ]);
+
+            // The player also changes outside the settings page.
+            await store.updateSettings({ player: VideoPlayer.ArtPlayer });
+            await store.updateSettings({ showCaptions: true });
+            expect(updateSettings.mock.calls).toEqual([
+                [{ player: VideoPlayer.Html5Player }],
+                [{ player: VideoPlayer.ArtPlayer }],
+            ]);
+
+            // A main process that knew the answer at launch is not told
+            // again on load.
+            for (const [known, calls] of [
+                [false, 0],
+                [true, 1],
+            ] as const) {
+                updateSettings.mockClear();
+                window.electron = {
+                    ...window.electron,
+                    embeddedMpvSelectedAtLaunch: known,
+                } as typeof window.electron;
+                const fresh = Injector.create({
+                    providers: [
+                        EpgPreferencesService,
+                        SettingsStore,
+                        EpgSourceSettingsService,
+                        {
+                            provide: EPG_RUNTIME_BACKEND,
+                            useValue: () => window.electron,
+                        },
+                        { provide: StorageMap, useValue: storage },
+                    ],
+                });
+                await fresh.get(SettingsStore).loadSettings();
+                await Promise.resolve();
+                expect(updateSettings).toHaveBeenCalledTimes(calls);
+                fresh.destroy();
+            }
+
+            // A failing bridge must not fail the save.
+            updateSettings.mockRejectedValue(new Error('synthetic failure'));
+            await expect(
+                store.updateSettings({ player: VideoPlayer.VideoJs })
+            ).resolves.toBeUndefined();
+        } finally {
             window.electron = originalBridge;
         }
     });
@@ -581,6 +722,20 @@ describe('SettingsStore dashboard rail settings', () => {
         );
     });
 
+    it('keeps the buttons hidden through startup when the user hid them', async () => {
+        const pending = new Subject<Partial<Settings>>();
+        storage.get.mockReturnValue(pending);
+        const store = injector.get(SettingsStore);
+
+        expect(store.showWindowControls()).toBe(false);
+        pending.next({ hideWindowControls: true });
+        await store.loadSettings();
+        expect(store.showWindowControls()).toBe(false);
+
+        await store.updateSettings({ hideWindowControls: false });
+        expect(store.showWindowControls()).toBe(true);
+    });
+
     it('shares the pending initial settings load across startup waiters', async () => {
         const pendingSettings = new Subject<Partial<Settings> | null>();
         storage.get.mockReturnValue(pendingSettings.asObservable());
@@ -624,6 +779,7 @@ describe('SettingsStore dashboard rail settings', () => {
 
             failingSettings.error(new Error('storage unavailable'));
             await initialLoad;
+            expect(store.showWindowControls()).toBe(true);
             await store.loadSettings();
 
             expect(storage.get).toHaveBeenCalledTimes(2);
@@ -638,6 +794,7 @@ describe('SettingsStore dashboard rail settings', () => {
 
         await store.loadSettings();
 
+        expect(store.showWindowControls()).toBe(true);
         expect(store.getSettings().streamFormat).toBe('auto');
         expect(store.getSettings().dashboardRails).toEqual(
             expectedDashboardRails()
@@ -1006,6 +1163,10 @@ describe('SettingsStore storage failure reporting', () => {
                 EpgPreferencesService,
                 SettingsStore,
                 EpgSourceSettingsService,
+                {
+                    provide: EPG_RUNTIME_BACKEND,
+                    useValue: () => window.electron,
+                },
                 {
                     provide: StorageMap,
                     useValue: storage,

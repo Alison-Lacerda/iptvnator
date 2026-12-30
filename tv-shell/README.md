@@ -48,6 +48,9 @@ Disconnect selects the local library in Touch and TV layouts. Selecting a separa
 source-sync server on a hosted page keeps that choice after a reload.
 Remove pairing also erases the device's
 stored credential. Server-side revocation is available under Paired devices.
+The hosted bridge permits reading and updating [category selections](../docs/architecture/category-selection.md)
+under the same verified server connection. Requests carry the active profile
+scope and section. Updates also require the current selection revision.
 Reconnect accepts a saved pairing only after the server reports the matching
 instance ID. A different instance at the same address requires its own pairing.
 When you switch back to a desktop server that revoked this device, Android
@@ -62,7 +65,9 @@ provider URLs; hosted-server URLs stay inside the app.
 In Android, choose **Settings → Connectivity** and tap **Scan QR code** under
 **Library connection**. Scan the **Pair a device** QR from the
 server's **Paired devices** section, or tap **Choose image** in the scanner to
-read it from a saved screenshot or photo. A phone camera also opens the QR's landing
+read it from a saved screenshot or photo. This option stays available if you
+deny camera permission. On an empty phone library, **Connect to library** opens
+the same connection settings. A phone camera also opens the QR's landing
 page, where **Open IPTVnator** opens the same pairing flow using
 `iptvnator://pair?server=<encoded-origin>&invite=<invite-id>`. Android shows
 the exact server address and asks for confirmation before contacting it. Compare
@@ -98,6 +103,14 @@ and dynamic client registration on the Access application. Allow exactly
 keeps tokens in Android Keystore-backed storage and runs the bundled UI with
 a native bridge for the selected server's API. A manually entered Access URL
 can still open the web player in the system browser.
+
+Before pairing a TV, configure the [two TV enrollment paths](../docs/architecture/pwa-self-hosted.md#optional-tv-approval-through-cloudflare).
+For a TV that shows a phone approval QR, use **Scan QR code** on a phone
+already paired with that server. Enable **Allow this device to approve
+pairing** for the phone on the desktop first. Check the server address,
+approve the TV and complete browser sign-in. A link from a different server
+cannot switch the phone's library. If the code expires, request a new one
+on the TV. A manually entered protected server address offers the QR scanner.
 
 Each Access library uses its own HTTP `.localhost` origin for the bundled UI.
 The WebView can play plain HTTP streams directly. The native bridge sends Access
@@ -142,11 +155,6 @@ the selected document.
 Backup export is unavailable in this runtime until a native document-save flow
 exists. Settings offers import only; a programmatic export cannot report success.
 
-The temporary player-loading rollback is
-`localStorage.setItem('iptvnator.eagerPlayerLoading', '1')`, followed by a reload:
-all engines load before Angular starts. Remove the key to restore deferred loading.
-Remove this rollback by release 0.27 (within two releases of 0.25).
-
 Returning from a deep catalog position synchronizes the TV grid before restoring
 card focus. Playback recovery keeps the actions and technical details in the
 video area. The diagnostics report uses allowlisted fields so stream URLs and
@@ -180,9 +188,12 @@ from the configured `--www` directory, with symbolic links confined to that dire
   Material checkboxes and radios keep native input focus, with the focus ring
   painted on their visible component even when the input itself is transparent.
   Up/Down can leave a native radio group; Left/Right retain native radio selection.
-  In the source switcher, Up/Down highlight sources; horizontal arrows move the
-  search caret and leave it at the boundary. Menu opens the highlighted source's
-  actions through the app's keyboard handler, with a mouse context-menu fallback.
+  In a dialog, Down visits the controls scrolled past the bottom of its body
+  before the footer buttons.
+  In the source switcher, Up/Down highlight sources. Left/Right move the search
+  caret. At the end of the field, Right opens the highlighted source's actions
+  on Android TV. Menu opens the same actions through the app's keyboard handler,
+  with a mouse context-menu fallback.
   Visible trailer iframes can receive remote focus and handle their own keys;
   hidden background embeds remain excluded. Leaving the Android activity closes
   the trailer dialog and unloads its player. HTTP protocol discovery requires
@@ -416,7 +427,7 @@ an air mouse. The D-pad still moves the focus ring.
 
 | Remote | Action |
 | --- | --- |
-| D-pad | move between elements (landing on a text field does not open the keyboard); on the picture: ◀ ▶ seek, ▲ ▼ leave the picture / reach the controls; in a text field the arrows move the caret until it cannot move further; in the source switcher's search: ▲ ▼ highlight a source without leaving the field |
+| D-pad | move between elements (landing on a text field does not open the keyboard). On the picture ◀ ▶ seek and ▲ ▼ leave the picture or reach the controls. In a text field the arrows move the caret until it cannot move further. In the source search ▲ ▼ highlight a source and ▶ at the end of the text opens its actions |
 | OK | activate; on the picture: fullscreen; on a text field: keyboard. A held OK is one activation |
 | Back | close dialog/menu → leave fullscreen → previous page → (twice) exit the app; **hold**: IPTVnator settings (remotes without a Menu key) |
 | Menu | context menu of the focused item; on the picture: **Open in another player**, including when Media3 is disabled; older libraries fall back to external playback; **long press**: IPTVnator settings. The HDMI-CEC context-menu key and Y on a game controller do the same |
@@ -449,6 +460,9 @@ from a channel goes through its available row actions on the way to the preview.
   IPTVnator file is modified. It sends `onReady` to the native bridge once Angular has
   rendered; the shell shows the error panel with the diagnostics when that does
   not happen within 30 s or when the page reports an `Uncaught SyntaxError`.
+- The desktop app loads the same file for its opt-in
+  [couch mode](../docs/architecture/couch-mode.md), with
+  `data-layout="desktop"`: changes to focus movement affect both.
   The 30 s wait doubles once while the page is still being fetched (a cold
   start after an update), starts again when the bundle has run (Angular's
   bootstrap gets its own period), and pauses while another app is in front (the
@@ -621,13 +635,7 @@ adb shell dumpsys package com.amazon.webview.chromium | grep versionName
 - **Less animation than in a browser**: on purpose. `tv.js` turns off the
   focus-ring transitions, the LIVE pulse, the empty-state bobbing and the
   dashboard hero's crossfade and zoom (the slideshow still advances, as a cut):
-  each of them costs a frame of work per screen refresh on a Stick. To compare,
-  run `localStorage.setItem('tvshell.fullMotion', '1')` in the WebView console
-  (`chrome://inspect`) and reload; `removeItem` turns them off again.
-- **An HLS channel misbehaves with the HTML5 or ArtPlayer engine only**: those
-  engines demux MPEG-TS in hls.js's worker. `localStorage.setItem(
-  'iptvnator.hlsInlineTransmux', '1')` and a reload keep it on the page's
-  thread, as before, to compare.
+  each of them costs a frame of work per screen refresh on a Stick.
 
 ### Remote
 

@@ -19,6 +19,8 @@ import {
     VideoPlayer,
 } from '@iptvnator/shared/interfaces';
 import { STREAM_HEAD_READER } from './stream-head-reader';
+import { isLocalStreamProxy } from './web-stream-proxy.service';
+import { resolveWebPlayerIsLive } from './web-player-playback-state';
 import {
     sameLiveTransport,
     type WebPlayerLiveAutoFormat,
@@ -49,6 +51,7 @@ const WEB_PLAYERS: ReadonlySet<VideoPlayer> = new Set([
 
 interface SniffState {
     readonly attempted: boolean;
+    readonly checkedTransport?: symbol;
     readonly started: boolean;
     readonly pending: boolean;
     readonly sourceKind: PlaybackUrlSourceKind | null;
@@ -92,6 +95,11 @@ export class WebPlayerSourceSniff {
         void this.deps.player();
         return Symbol();
     });
+    // Do not keep a second copy of the temporary media credential in state.
+    private readonly transport = computed(() => {
+        void this.deps.transportUrl?.();
+        return Symbol();
+    });
     private readonly state = linkedSignal({
         source: () => ({ key: this.deps.sessionKey(), origin: this.origin() }),
         computation: (
@@ -108,6 +116,9 @@ export class WebPlayerSourceSniff {
                 attempted:
                     previous?.source.key === source.key &&
                     !!previous.value.attempted,
+                checkedTransport: same
+                    ? previous.value.checkedTransport
+                    : undefined,
                 started:
                     previous?.source.key === source.key &&
                     !!previous.value.started,
@@ -130,6 +141,7 @@ export class WebPlayerSourceSniff {
     constructor(
         private readonly deps: {
             upstream: UpstreamFormatStage;
+            transportUrl?: () => string | undefined;
             sessionKey: Signal<string>;
             player: Signal<VideoPlayer>;
             intent: () => unknown;
@@ -148,7 +160,7 @@ export class WebPlayerSourceSniff {
     /** `tryRecover` bound for the recovery controller. */
     readonly recover = (
         issue: PlaybackDiagnostic,
-        reportOriginal: () => void
+        reportOriginal: (issue: PlaybackDiagnostic) => void
     ) => this.tryRecover(issue, reportOriginal);
 
     started(): void {
@@ -163,7 +175,7 @@ export class WebPlayerSourceSniff {
      */
     tryRecover(
         issue: PlaybackDiagnostic,
-        reportOriginal: () => void = () => undefined
+        reportOriginal: (issue: PlaybackDiagnostic) => void = () => undefined
     ): boolean | 'deferred' {
         if (this.deps.upstream.tryFallback(issue)) return true;
         const source = this.deps.upstream.playback();
@@ -171,18 +183,34 @@ export class WebPlayerSourceSniff {
         // Engines repeat their error; the first one is already being handled.
         if (state.pending && !this.destroyed) return 'deferred';
         const readHead = this.readHead;
+        const url = this.deps.transportUrl?.();
+        // After a pause only check the failed proxy response. Never change
+        // engines after a frame has already proved the selected format.
+        const checkResume =
+            state.started &&
+            issue.source === 'native' &&
+            !!url &&
+            url === issue.sourceUrl &&
+            isLocalStreamProxy(url) &&
+            !!source &&
+            !resolveWebPlayerIsLive(source);
         if (
             !readHead ||
             this.destroyed ||
-            state.attempted ||
-            state.started ||
+            (state.started
+                ? !checkResume || state.checkedTransport === this.transport()
+                : state.attempted) ||
             !this.deps.sessionKey() ||
             !source?.streamUrl ||
             source.drm ||
             // A single-use link would be spent by the extra request.
             source.requiresFreshStreamUrl ||
             !WEB_PLAYERS.has(this.deps.player()) ||
-            !SNIFFABLE_CODES.has(issue.code) ||
+            !(
+                SNIFFABLE_CODES.has(issue.code) ||
+                (checkResume &&
+                    issue.code === PlaybackDiagnosticCode.NetworkError)
+            ) ||
             (issue.httpStatus !== undefined && issue.httpStatus >= 400)
         )
             return false;
@@ -190,7 +218,12 @@ export class WebPlayerSourceSniff {
             source.streamUrl,
             state.sourceKind
         );
-        this.state.set({ ...state, attempted: true, pending: true });
+        this.state.set({
+            ...state,
+            attempted: true,
+            checkedTransport: this.transport(),
+            pending: true,
+        });
         const origin = this.origin();
         const key = this.deps.sessionKey();
         const intent = this.intent();
@@ -205,7 +238,11 @@ export class WebPlayerSourceSniff {
         // The failed engine stays mounted (it has already given up on the
         // stream), so if the bytes name no other engine its own diagnostic is
         // reported as it was, without a second attempt.
-        void readHead(source, abort.signal)
+        const transport =
+            url && url !== source.streamUrl
+                ? { ...source, streamUrl: url }
+                : source;
+        void readHead(transport, abort.signal)
             .catch(() => null)
             .then((response) => {
                 if (!current()) return;
@@ -214,6 +251,7 @@ export class WebPlayerSourceSniff {
                     response?.contentType
                 );
                 const restart =
+                    !this.state().started &&
                     !!learned &&
                     learned !== firstKind &&
                     intent === this.intent();
@@ -222,7 +260,17 @@ export class WebPlayerSourceSniff {
                     pending: false,
                     sourceKind: restart ? learned : value.sourceKind,
                 }));
-                if (!restart) reportOriginal();
+                if (!restart) {
+                    reportOriginal(
+                        response?.httpStatus
+                            ? {
+                                  ...issue,
+                                  code: PlaybackDiagnosticCode.NetworkError,
+                                  httpStatus: response.httpStatus,
+                              }
+                            : issue
+                    );
+                }
             });
         return 'deferred';
     }

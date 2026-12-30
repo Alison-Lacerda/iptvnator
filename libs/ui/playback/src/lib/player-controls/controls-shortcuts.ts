@@ -1,4 +1,8 @@
 import {
+    SEEK_REQUEST_EVENT,
+    type SeekRequestEvent,
+} from '@iptvnator/shared/interfaces';
+import {
     PLAYER_SUSPENDED_ATTRIBUTE,
     watchPlayerSuspension,
 } from './controls-suspension';
@@ -30,6 +34,23 @@ export interface ControlsShortcutHandlers {
     seekBy: (deltaSeconds: number) => void;
     adjustVolume: (delta: number) => void;
     toggleMute: () => void;
+    /**
+     * The "Skip intro" offer, when the controls mount one. `S` activates it
+     * (skips, or undoes the last skip) and Escape dismisses it once
+     * `onEscape` had nothing to close. Both report false when there was
+     * nothing to do, so the key stays free.
+     */
+    skipOffer?: () => ControlsSkipOffer | undefined;
+    /**
+     * Page Up / Page Down: the previous or next scene. False when the file
+     * has none, so the key keeps scrolling the page.
+     */
+    stepScene?: (direction: 1 | -1) => boolean;
+}
+
+interface ControlsSkipOffer {
+    activate(): boolean;
+    dismiss(): boolean;
 }
 
 export const PLAYER_SHORTCUTS_SUSPENDED_SELECTOR = `[inert], [${PLAYER_SUSPENDED_ATTRIBUTE}]`;
@@ -57,6 +78,19 @@ const INTERACTIVE_SELECTOR = [
     '[role="textbox"]',
 ].join(',');
 
+const SEEK_KEY_SECONDS: Readonly<Record<string, number>> = {
+    ArrowLeft: -5,
+    ArrowRight: 5,
+};
+const SCENE_KEY_DIRECTION: Readonly<Record<string, 1 | -1 | undefined>> = {
+    PageUp: -1,
+    PageDown: 1,
+};
+const VOLUME_KEY_STEP: Readonly<Record<string, number>> = {
+    ArrowUp: 0.05,
+    ArrowDown: -0.05,
+};
+
 export function targetsInteractivePlayerControl(event: KeyboardEvent): boolean {
     const path =
         typeof event.composedPath === 'function' ? event.composedPath() : [];
@@ -83,6 +117,8 @@ export class ControlsShortcuts {
     private handlers: ControlsShortcutHandlers | null = null;
     private stopSuspensionWatch: (() => void) | null = null;
     private readonly listener = (event: KeyboardEvent) => this.handle(event);
+    private readonly seekListener = (event: Event) =>
+        this.handleSeekRequest(event as SeekRequestEvent);
 
     // The inline detail shell sees a bubbling Escape before document listeners.
     private readonly inlineEscapeListener = (event: KeyboardEvent) => {
@@ -149,6 +185,7 @@ export class ControlsShortcuts {
                 true
             );
             document.addEventListener('keydown', this.listener);
+            document.addEventListener(SEEK_REQUEST_EVENT, this.seekListener);
         }
     }
 
@@ -168,6 +205,7 @@ export class ControlsShortcuts {
                 true
             );
             document.removeEventListener('keydown', this.listener);
+            document.removeEventListener(SEEK_REQUEST_EVENT, this.seekListener);
         }
         this.handlers = null;
         ControlsShortcuts.instances.delete(this);
@@ -204,7 +242,7 @@ export class ControlsShortcuts {
         }
 
         if (event.key === 'Escape') {
-            if (handlers.onEscape() === true) {
+            if (this.handleEscape(handlers)) {
                 event.preventDefault();
             }
             return;
@@ -236,32 +274,24 @@ export class ControlsShortcuts {
                 handlers.toggleFullscreen();
                 return;
             case 'ArrowLeft':
-                if (!handlers.canSeek()) {
-                    return;
-                }
-                event.preventDefault();
-                handlers.seekBy(-5);
-                return;
             case 'ArrowRight':
                 if (!handlers.canSeek()) {
                     return;
                 }
                 event.preventDefault();
-                handlers.seekBy(5);
+                handlers.seekBy(SEEK_KEY_SECONDS[event.key]);
                 return;
             case 'ArrowUp':
-                if (!handlers.canAdjustVolume()) {
-                    return;
-                }
-                event.preventDefault();
-                handlers.adjustVolume(0.05);
-                return;
             case 'ArrowDown':
                 if (!handlers.canAdjustVolume()) {
                     return;
                 }
                 event.preventDefault();
-                handlers.adjustVolume(-0.05);
+                handlers.adjustVolume(VOLUME_KEY_STEP[event.key]);
+                return;
+            case 's':
+            case 'S':
+                this.handleSkipKey(event, handlers);
                 return;
             case 'm':
             case 'M':
@@ -271,7 +301,56 @@ export class ControlsShortcuts {
                 event.preventDefault();
                 handlers.toggleMute();
                 return;
+            default:
+                this.handleSceneKey(event, handlers);
         }
+    }
+
+    /** A jump asked for without a key goes to whoever owns the arrows. */
+    private handleSeekRequest(event: SeekRequestEvent): void {
+        const handlers = this.handlers;
+        if (
+            !handlers ||
+            event.defaultPrevented ||
+            handlers
+                .hostElement?.()
+                ?.closest(PLAYER_SHORTCUTS_SUSPENDED_SELECTOR) ||
+            ControlsShortcuts.resolvePlaybackOwner() !== this ||
+            !handlers.canSeek()
+        ) {
+            return;
+        }
+        event.preventDefault();
+        handlers.seekBy(event.detail.seconds);
+    }
+
+    /** `S` is claimed only when a segment was skipped or a skip undone. */
+    private handleSkipKey(
+        event: KeyboardEvent,
+        handlers: ControlsShortcutHandlers
+    ): void {
+        if (!event.shiftKey && handlers.skipOffer?.()?.activate()) {
+            event.preventDefault();
+        }
+    }
+
+    /** Page Up / Page Down, claimed only when the file has scenes. */
+    private handleSceneKey(
+        event: KeyboardEvent,
+        handlers: ControlsShortcutHandlers
+    ): void {
+        const direction = SCENE_KEY_DIRECTION[event.key];
+        if (direction && !event.shiftKey && handlers.stepScene?.(direction)) {
+            event.preventDefault();
+        }
+    }
+
+    /** Popovers and the Up next card first, then the skip offer. */
+    private handleEscape(handlers: ControlsShortcutHandlers): boolean {
+        return (
+            handlers.onEscape() === true ||
+            handlers.skipOffer?.()?.dismiss() === true
+        );
     }
 
     /**

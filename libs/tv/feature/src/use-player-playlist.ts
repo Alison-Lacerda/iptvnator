@@ -1,8 +1,8 @@
 import { isBackKey } from '@iptvnator/tv/util';
 import { useEffect, useLayoutEffect, useRef } from 'preact/hooks';
-import { backspaceEdits, restoreFocus } from '@iptvnator/tv/ui';
+import { backspaceEdits, imeOwnsKey, restoreFocus } from '@iptvnator/tv/ui';
 import type { TvModel } from './use-tv';
-import type { useLiveBrowse } from './use-live-browse';
+import { categoryKey, type useLiveBrowse } from './use-live-browse';
 
 /** Playlist browsing reveals the existing preview without restarting the channel. */
 export function usePlayerPlaylist(
@@ -27,7 +27,7 @@ export function usePlayerPlaylist(
             )
                 return;
             if (!isBackKey(event)) return;
-            if (backspaceEdits(event)) return;
+            if (backspaceEdits(event) || imeOwnsKey(event)) return;
             event.preventDefault();
             event.stopImmediatePropagation();
             returning.current = false;
@@ -43,7 +43,7 @@ export function usePlayerPlaylist(
             returning.current = true;
             browse.showPlaying();
             tv.setFullscreen(false);
-            restoreFocus(tv.playing.id, 'live-categories');
+            restoreFocus(tv.playing.id, categoryKey(tv.playingCategory));
         },
     };
 }

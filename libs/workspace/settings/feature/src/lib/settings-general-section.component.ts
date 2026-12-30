@@ -13,7 +13,7 @@ import { MatFormFieldModule } from '@angular/material/form-field';
 import { MatSelectModule } from '@angular/material/select';
 import { MatSlideToggleModule } from '@angular/material/slide-toggle';
 import { TranslateModule } from '@ngx-translate/core';
-import { getAndroidShellControls } from '@iptvnator/services';
+import { getAndroidShellControls } from '@iptvnator/services/android-shell-controls';
 import { Language } from '@iptvnator/shared/interfaces';
 import {
     StartupBehaviorOption,
@@ -22,12 +22,19 @@ import {
 import { SETTINGS_COLLECTION_SCOPE_OPTIONS } from './settings-options';
 import { markSectionForCheckOnFormEvents } from './settings-section-form-render';
 import { provideFormFieldDefaults } from '@iptvnator/ui/components/form-field-defaults';
+import {
+    FieldComponent,
+    FieldControlDirective,
+} from '@iptvnator/ui/components/form-field';
 
 @Component({
     selector: 'app-settings-general-section',
     providers: [provideFormFieldDefaults()],
     imports: [
+        FieldComponent,
         CommonModule,
+        FieldComponent,
+        FieldControlDirective,
         MatButtonModule,
         MatFormFieldModule,
         MatSelectModule,
@@ -74,6 +81,9 @@ export class SettingsGeneralSectionComponent {
         input.required<StartupWindowModeOption[]>();
     /** Desktop only: the window-mode select needs the main-process mirror and F11 */
     readonly supportsStartupWindowMode = input(false);
+    readonly supportsCouchMode = input(false);
+    /** Windows/Linux Electron only: controls whether custom window buttons are shown */
+    readonly usesCustomWindowControls = input(false);
     readonly supportsPortalConnectivityGuard = input(false);
 
     private getLegacyAndroidShellControls() {

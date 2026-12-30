@@ -40,7 +40,9 @@ async function openFolderDialog(
         name: `${title}…`,
     });
     await expect(menuItem).toBeVisible();
+    // "Hide channel" is the last entry, the folder is right above it.
     await page.keyboard.press('End');
+    await page.keyboard.press('ArrowUp');
     await expect(menuItem).toBeFocused();
     await page.keyboard.press('Enter');
     const dialog = page.getByRole('dialog', { name: title });
@@ -106,25 +108,30 @@ for (const provider of providers) {
             name: 'All sources',
             exact: true,
         });
-        await expect(allPlaylists).toBeVisible();
-        await page.locator('.collection-sidebar-toggle').press('Enter');
-        const restore = page.locator('.collection-sidebar-toggle');
-        await expect(restore).toHaveAccessibleName('Show channels list');
-        await expect(allPlaylists).toBeVisible();
-        await restore.press('Enter');
+        const heart = empty.locator('img[src$="/mascot/favorites.webp"]');
+        await expect(heart).toBeVisible();
+        await expect(allPlaylists).toHaveCount(0);
+        await expect(page.locator('app-unified-live-tab')).toHaveCount(0);
+        await expect(page.locator('.collection-sidebar-toggle')).toHaveCount(0);
+        await expect(empty.locator('.standby__waves')).toBeVisible();
 
         const desktopViewport = page.viewportSize();
         await page.setViewportSize({ width: 600, height: 360 });
-        await empty.hover();
-        await page.mouse.wheel(0, 600);
-        await expect(allPlaylists).toBeInViewport({ ratio: 1 });
-        await expect(
-            empty.getByRole('button', {
-                name: 'Back to dashboard',
-                exact: true,
-            })
-        ).toBeInViewport({ ratio: 1 });
-        await allPlaylists.click();
+        await page.evaluate(() =>
+            document.documentElement.style.setProperty(
+                '--app-overscroll-y',
+                'contain'
+            )
+        );
+        await expect(empty.locator('.standby__scroller')).toHaveCSS(
+            'overscroll-behavior-y',
+            'contain'
+        );
+        await page.evaluate(() =>
+            document.documentElement.style.removeProperty('--app-overscroll-y')
+        );
+        await expect(empty.getByRole('heading')).toBeVisible();
+        await page.locator('.scope-toggle [value="all"] button').click();
         await expect(empty).toBeHidden();
         await page.locator('.scope-toggle [value="playlist"] button').click();
         await expect(empty).toBeVisible();
@@ -136,12 +143,6 @@ for (const provider of providers) {
         await empty.hover();
         await page.mouse.wheel(0, 600);
         await expect(allPlaylists).toBeInViewport({ ratio: 1 });
-        await expect(
-            empty.getByRole('button', {
-                name: 'Back to dashboard',
-                exact: true,
-            })
-        ).toBeInViewport({ ratio: 1 });
         await page.evaluate(() =>
             document.documentElement.style.setProperty(
                 '--app-overscroll-y',

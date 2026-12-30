@@ -8,7 +8,9 @@ import {
     CatalogSortPreferences,
     normalizeCatalogSort,
 } from './catalog-sort';
+import type { PersonalScope } from '@iptvnator/shared/interfaces/profiles';
 import type { CatalogSync } from './catalog-sync';
+import { normalizeTvTheme, type TvTheme } from './themes';
 export type Kind = 'live' | 'movie' | 'series' | 'episode';
 export type Provider = 'xtream' | 'stalker' | 'm3u';
 export interface Source {
@@ -32,6 +34,7 @@ export interface Source {
     origin?: string;
     m3uItems?: Record<string, unknown>[];
     libraryId?: string;
+    searchBrowsing?: 'server' | 'tv';
 }
 export interface Media {
     id: string;
@@ -82,6 +85,28 @@ export interface Category {
     id: string;
     name: string;
 }
+// This module also reaches the Node-only backend via TV setup. Model only the
+// guarded browser property it reads, without depending on DOM ambient types.
+declare const window:
+    | {
+          localStorage: { getItem(key: string): string | null };
+      }
+    | undefined;
+/** Page size is selected once per provider so appends keep the same boundary. */
+const TV_CATALOG_PAGE_SIZE_KILL_SWITCH = 'iptvnator.tv.useSixtyTitlePages';
+export function tvCatalogPageSize(): number {
+    try {
+        if (
+            typeof window !== 'undefined' &&
+            window.localStorage.getItem(TV_CATALOG_PAGE_SIZE_KILL_SWITCH) ===
+                '1'
+        )
+            return 60;
+    } catch {
+        // Storage might be unavailable on packaged TVs.
+    }
+    return 40;
+}
 export interface Catalog {
     items: Media[];
     total: number;
@@ -95,11 +120,30 @@ export interface Program {
     start: number;
     end: number;
 }
+export type LivePlaybackVariant = { format: 'm3u8' | 'ts'; url: string };
 export interface Playback {
     url: string;
+    /** Only alternatives explicitly advertised by the exact provider account. */
+    liveVariants?: LivePlaybackVariant[];
+    /** Same media identity, with exact provider metadata recovered during resolution. */
+    media?: Media;
     requiresHeaders?: boolean;
 }
+/** A verified, immutable section projection for one catalogue request.
+ * Undefined preserves legacy behavior; a projection that selects none is not undefined.
+ * Its etag is the combined household/profile preference revision.
+ */
+export interface CategoryProjection {
+    etag: string;
+    fence: string;
+    scope: PersonalScope;
+    restricted: boolean;
+    onConflict?: () => void;
+    allows: (id: string) => boolean;
+}
+export type CategoryProjections = Partial<Record<Kind, CategoryProjection>>;
 export interface ProviderClient {
+    readonly serverBrowsing?: true;
     readonly capabilities: {
         live: boolean;
         movies: boolean;
@@ -125,8 +169,13 @@ export interface ProviderClient {
         page: number,
         query: string,
         signal: AbortSignal,
-        sort?: CatalogSort
+        sort?: CatalogSort,
+        selection?: CategoryProjection,
+        /** Recover an exact saved episode parent independently of browsing filters. */
+        savedSeriesId?: string
     ): Promise<Catalog>;
+    /** Exact provider categories for a settings editor, independent of browse selection. */
+    catalogCategories?(kind: Kind, signal: AbortSignal): Promise<Category[]>;
     details(item: Media, signal: AbortSignal): Promise<Media>;
     episodes(item: Media, signal: AbortSignal): Promise<Media[]>;
     epg(item: Media, signal: AbortSignal): Promise<Program[]>;
@@ -144,6 +193,21 @@ export interface Progress {
     revision?: number;
     /** Legacy manual status fence from before playback revisions. */
     watchedUpdated?: number;
+    /** Local viewing decisions and confirmed checkpoints retain their intent clock. */
+    activityLocalModifiedAt?: number;
+    /** In-memory remote overlay only, never persisted as local playback. */
+    activityRemote?: boolean;
+}
+/** Renewable private TV Access credential, bound to exactly one HTTPS instance. */
+export interface TvAccessSession {
+    origin: string;
+    instanceId: string;
+    deviceKey: string;
+    provider: string;
+    clientId: string;
+    accessToken: string;
+    refreshToken: string;
+    expiresAt: number;
 }
 export interface LibrarySettings {
     url: string;
@@ -152,7 +216,27 @@ export interface LibrarySettings {
     lastSync: number;
     /** Original local sources survive linking, server deletion and disconnect. */
     originals: Record<string, Source>;
+    access?: TvAccessSession;
 }
+/** Read-only server activity consent is bound to the exact library and personal scope. */
+export interface ActivityReadConsent {
+    url: string;
+    instanceId: string;
+    scope: string;
+    generation: string;
+    /** Absent identifies the prior read-only consent; writes are independently explicit. */
+    mode?: 'write';
+    contexts?: {
+        localId: string;
+        sourceId: string;
+        sourceIncarnation: string;
+    }[];
+}
+/** Independent consent for reading server recently viewed history. */
+export type HistoryReadConsent = Pick<
+    ActivityReadConsent,
+    'url' | 'instanceId' | 'scope' | 'generation' | 'mode' | 'contexts'
+>;
 /** Shared favorite projection plus outbox, keyed by favoriteAddressKey. */
 export interface SharedFavoriteEntry {
     address: FavoriteAddress;
@@ -179,10 +263,16 @@ export interface UserData {
     sharedFavorites: Record<string, SharedFavoriteEntry>;
     /** Verified source contexts keyed by server playlist id. */
     sharedFavoriteContexts: Record<string, FavoriteSourceContext>;
+    activityReadConsent?: ActivityReadConsent;
+    historyReadConsent?: HistoryReadConsent;
+    historyDeviceId?: string;
+    activityDeviceId?: string;
     history: Progress[];
     positions: Record<string, Progress>;
     catalogSort: CatalogSortPreferences;
     layout: 'cinema' | 'shelf';
+    /** Colour theme of this TV; not part of phone settings. */
+    theme: TvTheme;
     epg: boolean;
     tmdb: { enabled: boolean; apiKey: string; language: string };
     /** Play the next episode when one ends; same name and default as desktop. */
@@ -190,6 +280,20 @@ export interface UserData {
     /** Show the "Up next" card near an episode's end; same as desktop. */
     playerUpNextCard: boolean;
 }
+/** Personal viewing state only; connection, credentials, source and device settings are shared. */
+export type ProfilePersonalState = Pick<
+    UserData,
+    | 'favorites'
+    | 'favoriteScope'
+    | 'favoritesMode'
+    | 'favoritesConsent'
+    | 'sharedFavorites'
+    | 'sharedFavoriteContexts'
+    | 'activityReadConsent'
+    | 'historyReadConsent'
+    | 'history'
+    | 'positions'
+>;
 export const initialData = (): UserData => ({
     sources: [],
     activeId: '',
@@ -206,6 +310,7 @@ export const initialData = (): UserData => ({
     positions: {},
     catalogSort: { movie: 'recent', series: 'recent' },
     layout: 'cinema',
+    theme: 'graphite',
     epg: true,
     tmdb: { enabled: false, apiKey: '', language: 'en' },
     seriesAutoplay: true,
@@ -254,32 +359,7 @@ export class LatestRequest {
     }
 }
 
-/** Recent history is bounded; unfinished playback positions are retained independently. */
-export function recordProgress(data: UserData, progress: Progress): UserData {
-    const previous =
-        data.positions[progress.item.id] ??
-        data.history.find((p) => p.item.id === progress.item.id);
-    const previousRevision = previous?.revision ?? 0;
-    const revision = progress.revision ?? 0;
-    if (
-        previous &&
-        (previousRevision > revision ||
-            (previousRevision === revision &&
-                (previous.updated > progress.updated ||
-                    (previousRevision === 0 &&
-                        previous.watchedUpdated !== undefined &&
-                        previous.watchedUpdated >= progress.updated))))
-    )
-        return data;
-    return {
-        ...data,
-        history: [
-            progress,
-            ...data.history.filter((h) => h.item.id !== progress.item.id),
-        ].slice(0, 200),
-        positions: { ...data.positions, [progress.item.id]: progress },
-    };
-}
+export { recordProgress } from './record-progress';
 export function hydrateUserData(saved: Partial<UserData>): UserData {
     const data = { ...initialData(), ...saved };
     data.favoriteScope = saved.favoriteScope === 'current' ? 'current' : 'all';
@@ -306,6 +386,7 @@ export function hydrateUserData(saved: Partial<UserData>): UserData {
         series: normalizeCatalogSort(saved.catalogSort?.series),
     };
     data.tmdb = { ...initialData().tmdb, ...saved.tmdb };
+    data.theme = normalizeTvTheme(saved.theme);
     data.seriesAutoplay = saved.seriesAutoplay !== false;
     data.playerUpNextCard = saved.playerUpNextCard !== false;
     if (!saved.positions) {
@@ -332,6 +413,7 @@ export function removeSourceData(data: UserData, sourceId: string): UserData {
 }
 export { parseSourceDraft, type SourceDraft } from './source-draft';
 export * from './settings-draft';
+export * from './themes';
 
 export * from './catalog-sort';
 export * from './catalog-query';
@@ -350,3 +432,6 @@ export * from './recent-channels';
 export * from './confirmed-live-channels';
 export * from './platform';
 export * from './backend-unavailable';
+export { loadHomeCatalogues } from './home-catalogue-requests';
+
+export { createDiagnosticsTimeFormatter } from './diagnostics-time';

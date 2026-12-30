@@ -1,4 +1,7 @@
+import type { Mock } from 'vitest';
 import { STREAM_HEAD_READER } from './stream-head-reader';
+import { WebStreamProxyService } from './web-stream-proxy.service';
+import { PlaybackRecoverySession } from './playback-recovery-session';
 import type { StreamHead } from './stream-head';
 import { ClipboardModule } from '@angular/cdk/clipboard';
 import {
@@ -18,6 +21,7 @@ import {
     PlaybackDiagnosticSource,
     type PlaybackDiagnostic,
 } from '@iptvnator/playback/util';
+import { FiniteStreamsService } from '@iptvnator/playback/data-access';
 import { RuntimeCapabilitiesService, SettingsStore } from '@iptvnator/services';
 import {
     type ExternalPlayerSession,
@@ -41,20 +45,21 @@ import { ElectronStreamHeadersService } from './electron-stream-headers.service'
 import type { VideoPlayerOptions } from '../vjs-player/vjs-player.types';
 import type { WebPlayerViewComponent as WebPlayerViewComponentInstance } from './web-player-view.component';
 
-jest.unstable_mockModule('video.js', () => ({ default: jest.fn() }));
-jest.unstable_mockModule('videojs-contrib-quality-levels', () => ({}));
-jest.unstable_mockModule('videojs-quality-selector-hls', () => ({}));
+vi.doMock('video.js', () => ({ default: vi.fn() }));
+vi.doMock('videojs-contrib-quality-levels', () => ({}));
+vi.doMock('videojs-quality-selector-hls', () => ({}));
 
 describe('WebPlayerViewComponent engine sniff integration', () => {
     let WebPlayerViewComponent: typeof import('./web-player-view.component').WebPlayerViewComponent;
     let fixture: ComponentFixture<WebPlayerViewComponentInstance>;
     const storedSettings = { player: VideoPlayer.VideoJs };
-    let sniffReader: jest.Mock<
-        Promise<StreamHead | null>,
-        [ResolvedPortalPlayback, AbortSignal]
+    let sniffReader: Mock<
+        (
+            ...args: [ResolvedPortalPlayback, AbortSignal]
+        ) => Promise<StreamHead | null>
     >;
     const storage = {
-        get: jest.fn((key: string) =>
+        get: vi.fn((key: string) =>
             of(key === STORE_KEY.Settings ? storedSettings : undefined)
         ),
     };
@@ -62,12 +67,15 @@ describe('WebPlayerViewComponent engine sniff integration', () => {
     let activeExternalSession: ReturnType<
         typeof signal<ExternalPlayerSession | null>
     >;
-    let closeExternalSession: jest.Mock<Promise<void>, [ExternalPlayerSession]>;
+    let closeExternalSession: Mock<
+        (...args: [ExternalPlayerSession]) => Promise<void>
+    >;
     let holdHeaderHandoff: boolean;
+    const proxy = { resolve: vi.fn<WebStreamProxyService['resolve']>() };
     let headerResolvers: Array<(stillCurrent: boolean) => void>;
     let headerRejectors: Array<(reason?: unknown) => void>;
     const streamHeaders = {
-        apply: jest.fn(
+        apply: vi.fn(
             () =>
                 (holdHeaderHandoff
                     ? new Promise<boolean>((resolve, reject) => {
@@ -76,7 +84,7 @@ describe('WebPlayerViewComponent engine sniff integration', () => {
                       })
                     : null) as Promise<boolean> | null
         ),
-        clear: jest.fn(),
+        clear: vi.fn(),
     };
 
     beforeAll(async () => {
@@ -87,7 +95,7 @@ describe('WebPlayerViewComponent engine sniff integration', () => {
     beforeEach(async () => {
         runtime = { supportsManagedExternalPlayers: true };
         activeExternalSession = signal<ExternalPlayerSession | null>(null);
-        closeExternalSession = jest.fn(async (session) => {
+        closeExternalSession = vi.fn(async (session) => {
             activeExternalSession.set({
                 ...session,
                 status: 'closed',
@@ -96,6 +104,7 @@ describe('WebPlayerViewComponent engine sniff integration', () => {
             });
         });
         holdHeaderHandoff = false;
+        proxy.resolve.mockReset().mockReturnValue(null);
         headerResolvers = [];
         headerRejectors = [];
         streamHeaders.apply.mockClear();
@@ -104,6 +113,7 @@ describe('WebPlayerViewComponent engine sniff integration', () => {
             deferBlockBehavior: DeferBlockBehavior.Playthrough,
             imports: [WebPlayerViewComponent, TranslateModule.forRoot()],
             providers: [
+                { provide: WebStreamProxyService, useValue: proxy },
                 {
                     provide: STREAM_HEAD_READER,
                     useValue: (
@@ -129,7 +139,7 @@ describe('WebPlayerViewComponent engine sniff integration', () => {
                     useValue: {
                         activeSession: activeExternalSession,
                         visibleSession: activeExternalSession,
-                        dismissActiveSession: jest.fn(),
+                        dismissActiveSession: vi.fn(),
                         closeSession: closeExternalSession,
                     },
                 },
@@ -171,9 +181,10 @@ describe('WebPlayerViewComponent engine sniff integration', () => {
     let answer: (head: StreamHead | null) => void;
 
     beforeEach(() => {
-        sniffReader = jest.fn<
-            Promise<StreamHead | null>,
-            [ResolvedPortalPlayback, AbortSignal]
+        sniffReader = vi.fn<
+            (
+                ...args: [ResolvedPortalPlayback, AbortSignal]
+            ) => Promise<StreamHead | null>
         >(() => new Promise((done) => (answer = done)));
     });
 
@@ -211,6 +222,252 @@ describe('WebPlayerViewComponent engine sniff integration', () => {
         expect(query('playback-diagnostic-banner')).toBeNull();
     });
 
+    function failMp4(url: string): void {
+        vjs().playbackIssue.emit({
+            ...mediaIssue('videojs'),
+            sourceUrl: url,
+            source: PlaybackDiagnosticSource.Native,
+            code: PlaybackDiagnosticCode.UnknownPlaybackError,
+            nativeErrorCode: 4,
+            container: 'mp4',
+            mimeType: 'video/mp4',
+        });
+    }
+
+    const localMedia = new URL(
+        '/api/stream/aaaaaaaaaaaaaaaaaaaaaaaa/media.mp4',
+        location.href
+    ).href;
+
+    async function pauseMovie() {
+        proxy.resolve.mockResolvedValue(localMedia);
+        setPlayback({ streamUrl: 'http://provider.test/movie/1.mp4' });
+        await render();
+        await render();
+        vjs().playbackStarted.emit();
+        vjs().timeUpdate.emit({
+            currentTime: 47,
+            duration: 120,
+            playing: true,
+        });
+        vjs().timeUpdate.emit({
+            currentTime: 48,
+            duration: 120,
+            playing: false,
+        });
+        await render();
+    }
+
+    it('shows a confirmed 403 after pause without re-requesting, and keeps the position on manual retry', async () => {
+        await pauseMovie();
+        const original = Object.getOwnPropertyDescriptor(
+            performance,
+            'getEntriesByName'
+        );
+        Object.defineProperty(performance, 'getEntriesByName', {
+            configurable: true,
+            value: () => [
+                {
+                    initiatorType: 'video',
+                    responseStatus: 403,
+                    responseEnd: performance.now(),
+                },
+            ],
+        });
+        try {
+            failMp4(localMedia);
+            await render();
+            expect(
+                fixture.componentInstance.playbackDiagnostic()
+            ).toMatchObject({
+                code: PlaybackDiagnosticCode.NetworkError,
+                httpStatus: 403,
+            });
+            expect(sniffReader).not.toHaveBeenCalled();
+            expect(proxy.resolve).toHaveBeenCalledTimes(1);
+            fixture.componentInstance.recoveryActions.retryPlayback();
+            await render();
+            await render();
+            expect(proxy.resolve).toHaveBeenLastCalledWith(expect.anything(), {
+                forceRefresh: true,
+            });
+            expect(vjs().startTime()).toBe(48);
+        } finally {
+            if (original)
+                Object.defineProperty(
+                    performance,
+                    'getEntriesByName',
+                    original
+                );
+            else Reflect.deleteProperty(performance, 'getEntriesByName');
+        }
+    });
+
+    it.each([404, 410])(
+        'renews an expired proxy once on resume (HTTP %i), even without resource timing',
+        async (httpStatus) => {
+            await pauseMovie();
+            const fresh = localMedia.replace('aaaaaaaa', 'bbbbbbbb');
+            proxy.resolve.mockResolvedValue(fresh);
+            failMp4(localMedia);
+            answer({ httpStatus });
+            await render();
+            await render();
+            expect(proxy.resolve).toHaveBeenCalledTimes(2);
+            expect(proxy.resolve).toHaveBeenLastCalledWith(expect.anything(), {
+                forceRefresh: true,
+            });
+            expect(vjs().startTime()).toBe(48);
+            expect(vjs().options()).toMatchObject({
+                sources: [{ src: fresh }],
+            });
+            failMp4(fresh);
+            expect(sniffReader).toHaveBeenCalledTimes(2);
+            expect(sniffReader.mock.calls[1][0].streamUrl).toBe(fresh);
+            answer({ httpStatus });
+            await render();
+            expect(proxy.resolve).toHaveBeenCalledTimes(2);
+            expect(
+                fixture.componentInstance.playbackDiagnostic()?.httpStatus
+            ).toBe(httpStatus);
+        }
+    );
+
+    it('shows the failure if a pending player switch refuses the renewal', async () => {
+        await pauseMovie();
+        const retry = vi
+            .spyOn(PlaybackRecoverySession.prototype, 'beginRetry')
+            .mockReturnValueOnce(false);
+        try {
+            failMp4(localMedia);
+            answer({ httpStatus: 404 });
+            await render();
+            expect(retry).toHaveBeenCalledTimes(1);
+            expect(proxy.resolve).toHaveBeenCalledTimes(1);
+            expect(
+                fixture.componentInstance.playbackDiagnostic()?.httpStatus
+            ).toBe(404);
+        } finally {
+            retry.mockRestore();
+        }
+    });
+
+    it('does not keep renewing a provider 404 even if the new stream starts', async () => {
+        await pauseMovie();
+        const fresh = localMedia.replace('aaaaaaaa', 'bbbbbbbb');
+        proxy.resolve.mockResolvedValue(fresh);
+        failMp4(localMedia);
+        answer({ httpStatus: 404 });
+        await render();
+        await render();
+        vjs().playbackIssue.emit(null);
+        vjs().playbackStarted.emit();
+        vjs().timeUpdate.emit({
+            currentTime: 49,
+            duration: 120,
+            playing: true,
+        });
+        await render();
+        failMp4(fresh);
+        answer({ httpStatus: 404 });
+        await render();
+        expect(proxy.resolve).toHaveBeenCalledTimes(2);
+        expect(fixture.componentInstance.playbackDiagnostic()?.httpStatus).toBe(
+            404
+        );
+    });
+
+    it('reads the failed MP4 through its HTTPS transport and recovers a mislabeled TS', async () => {
+        const url =
+            'https://app.test/api/stream/aaaaaaaaaaaaaaaaaaaaaaaa/media.mp4';
+        proxy.resolve.mockResolvedValue(url);
+        setPlayback({ streamUrl: 'http://provider.test/movie/1.mp4' });
+        await render();
+        await render();
+        expect(vjs().options()).toMatchObject({
+            sources: [{ src: url, type: 'video/mp4' }],
+        });
+        failMp4(url);
+        expect(sniffReader.mock.calls[0][0].streamUrl).toBe(url);
+        const ts = new Uint8Array(188 * 3);
+        ts[0] = ts[188] = ts[376] = 0x47;
+        answer({ head: ts });
+        await render();
+        await render();
+        expect(vjs().options()).toMatchObject({
+            sources: [{ src: url, type: 'video/mp2t' }],
+        });
+        expect(query('playback-diagnostic-banner')).toBeNull();
+        expect(sniffReader).toHaveBeenCalledTimes(1);
+    });
+
+    it('reports a failed proxy response instead of guessing the MP4 codec from error 4', async () => {
+        const url =
+            'https://app.test/api/stream/aaaaaaaaaaaaaaaaaaaaaaaa/media.mp4';
+        proxy.resolve.mockResolvedValue(url);
+        setPlayback({ streamUrl: 'http://provider.test/movie/1.mp4' });
+        await render();
+        await render();
+        failMp4(url);
+        answer({ httpStatus: 503 });
+        await render();
+        expect(fixture.componentInstance.playbackDiagnostic()).toMatchObject({
+            code: PlaybackDiagnosticCode.NetworkError,
+            nativeErrorCode: 4,
+            httpStatus: 503,
+        });
+        expect(sniffReader).toHaveBeenCalledTimes(1);
+    });
+
+    it('reopens an assumed live stream as VOD once its length is known', async () => {
+        setPlayback({
+            streamUrl: extensionless,
+            isLive: true,
+            isLiveAssumed: true,
+        });
+        await render();
+        vjs().playbackIssue.emit(unsupportedContainer());
+        answer({ head: new TextEncoder().encode('#EXTM3U\n') });
+        await render();
+        await render();
+        const tick = { currentTime: 1, duration: 734, playing: true };
+
+        vjs().timeUpdate.emit(tick);
+        await render();
+        expect(vjs().options()).toMatchObject({ isLive: true });
+
+        vjs().timeUpdate.emit({ ...tick, finiteSource: true });
+        await render();
+        // The engine learned from the bytes survives the corrected mode.
+        expect(vjs().options()).toMatchObject({
+            isLive: false,
+            sources: [{ type: 'application/x-mpegURL' }],
+        });
+
+        const player = vjs();
+        TestBed.inject(FiniteStreamsService).report(
+            'https://example.com/other-film',
+            5400
+        );
+        await render();
+        expect(vjs()).toBe(player);
+    });
+
+    it('keeps a stream live when its owner knows that it is', async () => {
+        setPlayback({ isLive: true });
+        await render();
+
+        vjs().timeUpdate.emit({
+            currentTime: 1,
+            duration: 734,
+            playing: true,
+            finiteSource: true,
+        });
+        await render();
+
+        expect(vjs().options()).toMatchObject({ isLive: true });
+    });
+
     it('shows the original diagnostic when the bytes confirm the engine', async () => {
         setPlayback({ streamUrl: extensionless, isLive: true });
         await render();
@@ -229,6 +486,46 @@ describe('WebPlayerViewComponent engine sniff integration', () => {
         expect(vjs()).toBe(player);
         expect(query('playback-diagnostic-banner')).not.toBeNull();
         expect(sniffReader).toHaveBeenCalledTimes(1);
+    });
+
+    it('continues HLS with HEVC video in HTML5 and never offers Video.js back', async () => {
+        await render();
+
+        vjs().hevcSegmentsFound.emit();
+        await render();
+
+        const html5 = fixture.debugElement.query(
+            By.directive(StubHtmlVideoPlayerComponent)
+        ).componentInstance as StubHtmlVideoPlayerComponent;
+        expect(query('stub-vjs-player')).toBeNull();
+        expect(query('playback-diagnostic-banner')).toBeNull();
+        expect(storedSettings.player).toBe(VideoPlayer.VideoJs);
+
+        html5.playbackIssue.emit(mediaIssue('html5'));
+        await render();
+        expect(query('playback-fallback-mpv')).not.toBeNull();
+        expect(query('playback-recommendation-videojs')).toBeNull();
+    });
+
+    it('stays in Video.js when HTML5 has already failed for this video', async () => {
+        fixture.componentRef.setInput(
+            'playerOverride',
+            VideoPlayer.Html5Player
+        );
+        await render();
+        (
+            fixture.debugElement.query(
+                By.directive(StubHtmlVideoPlayerComponent)
+            ).componentInstance as StubHtmlVideoPlayerComponent
+        ).playbackIssue.emit(mediaIssue('html5'));
+        await render();
+        query('playback-recommendation-videojs')?.click();
+        await render();
+
+        const player = vjs();
+        player.hevcSegmentsFound.emit();
+        await render();
+        expect(vjs()).toBe(player);
     });
 
     async function render(): Promise<void> {

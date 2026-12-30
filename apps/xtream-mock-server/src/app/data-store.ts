@@ -11,6 +11,7 @@ export {
 } from './portal-caches.js';
 import { faker } from '@faker-js/faker';
 import { generateCategories } from './generators/categories.generator.js';
+import { buildEdgePortalFixture } from './generators/edge.generator.js';
 import {
     buildEpgListing,
     buildLiveStream,
@@ -38,6 +39,11 @@ import {
     buildMarketingVodDetails,
 } from './generators/marketing.generator.js';
 import {
+    versionBaseStream,
+    withVersionVideo,
+    withVodVersions,
+} from './generators/vod-versions.js';
+import {
     buildPerformancePortalFixture,
     buildPerformanceSeriesInfo,
     buildPerformanceVodDetails,
@@ -61,6 +67,7 @@ export interface PortalData {
 
 function generatePortalData(username: string, password: string): PortalData {
     const scenario = getScenario(username, password);
+    if (scenario.edgeFixture) return buildEdgePortalFixture(scenario);
     if (scenario.performanceFixture === 'catalog-100k') {
         return {
             scenario,
@@ -92,6 +99,9 @@ function generatePortalData(username: string, password: string): PortalData {
         return {
             scenario,
             ...marketingFixture,
+            ...(scenario.vodVersionsFixture && {
+                vodStreams: withVodVersions(marketingFixture.vodStreams),
+            }),
         };
     }
     let liveCategories = generateCategories('live', categoryCount.live);
@@ -173,7 +183,10 @@ export function getVodDetails(
             data.scenario.performanceFixture === 'catalog-100k'
                 ? buildPerformanceVodDetails(stream)
                 : data.scenario.marketingFixture
-                  ? buildMarketingVodDetails(stream)
+                  ? withVersionVideo(
+                        buildMarketingVodDetails(versionBaseStream(stream)),
+                        stream
+                    )
                   : generateVodDetails(stream)
         );
     }

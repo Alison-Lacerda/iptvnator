@@ -2,6 +2,7 @@ import {
     CollectionScopeSetting,
     CoverSize,
     EpgViewMode,
+    labCapabilities,
     StartupBehavior,
     Theme,
     THEME_ACCENTS,
@@ -120,7 +121,7 @@ export const SETTINGS_UPDATE_CHANNEL_OPTIONS: UpdateChannelOption[] = [
     },
 ];
 
-export const SETTINGS_OS_PLAYER_OPTIONS: SettingsPlayerOption[] = [
+const SETTINGS_OS_PLAYER_OPTIONS: SettingsPlayerOption[] = [
     {
         id: VideoPlayer.MPV,
         labelKey: 'SETTINGS.PLAYER_MPV',
@@ -131,7 +132,7 @@ export const SETTINGS_OS_PLAYER_OPTIONS: SettingsPlayerOption[] = [
     },
 ];
 
-export const SETTINGS_EMBEDDED_PLAYER_OPTIONS: SettingsPlayerOption[] = [
+const SETTINGS_EMBEDDED_PLAYER_OPTIONS: SettingsPlayerOption[] = [
     {
         id: VideoPlayer.Html5Player,
         labelKey: 'SETTINGS.PLAYER_HTML5',
@@ -181,8 +182,12 @@ export interface SettingsSectionVisibility {
     supportsAndroidSettings?: boolean;
     /** The connected server supports profiles (on or off). */
     supportsProfiles?: boolean;
+    /** Stored Settings → Labs: an enabled lab's options page joins the nav. */
+    labs?: unknown;
     /** The desktop bridge measures disk usage. */
     supportsStorageUsage?: boolean;
+    /** Running in the Electron desktop shell (gates desktop-only sections). */
+    supportsDesktop?: boolean;
 }
 
 export function buildSettingsSectionNavItems({
@@ -191,7 +196,9 @@ export function buildSettingsSectionNavItems({
     supportsServerStorage,
     supportsAndroidSettings = false,
     supportsProfiles = false,
+    labs,
     supportsStorageUsage = false,
+    supportsDesktop = false,
 }: SettingsSectionVisibility): SettingsSection[] {
     const capabilities = {
         'epg-display': supportsEpg,
@@ -199,7 +206,9 @@ export function buildSettingsSectionNavItems({
         'server-storage': supportsServerStorage,
         'android-settings': supportsAndroidSettings,
         profiles: supportsProfiles,
+        ...labCapabilities(labs),
         'storage-usage': supportsStorageUsage,
+        desktop: supportsDesktop,
     };
     return SETTINGS_SECTION_DEFINITIONS.map((section) => ({
         id: section.id,

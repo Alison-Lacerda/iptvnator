@@ -8,6 +8,28 @@ type WorkerIpcContractCase = {
 };
 
 export const playlistId = 'playlist-1';
+const categorySelection = {
+    version: 1,
+    address: {
+        instanceId: 'instance',
+        sourceId: playlistId,
+        sourceIncarnation: 'incarnation',
+        provider: 'xtream',
+        section: 'live',
+        scope: 'shared',
+    },
+    baseline: {
+        revision: 1,
+        defaultEnabled: false,
+        choices: [{ categoryId: '123', enabled: true }],
+    },
+    overrides: null,
+    etag: '"revision1"',
+};
+const categoryPolicy = {
+    categorySelections: [categorySelection],
+    categorySelectionLegacySources: [],
+};
 const m3uHistoryItem = {
     source: 'm3u',
     id: 'https://streams.example.test/a',
@@ -72,7 +94,27 @@ const tmdbCacheEntry = {
 const vodSourceRequest = {
     title: 'The Matrix',
     year: 1999,
-    excludePlaylistId: playlistId,
+};
+const stalkerCatalogGenreQuery = {
+    type: 'vod',
+    term: '',
+    listing: { categoryId: '7', sortBy: 'added' },
+};
+const stalkerCatalogPage = {
+    type: 'vod',
+    status: 'running',
+    run: 1,
+    nextPage: 2,
+    total: 40,
+    items: [
+        {
+            providerId: '7',
+            title: 'Sample',
+            categoryId: '3',
+            added: null,
+            payload: { id: '7' },
+        },
+    ],
 };
 const vodSourceMatchKeys = ['tmdb:603', 'title:the matrix:1999'];
 const vodSourcePin = {
@@ -169,7 +211,23 @@ export const workerIpcContractCases: WorkerIpcContractCase[] = [
         payload: { playlistId },
     },
     {
+        // The two-part read is the same operation with a flag.
+        operation: 'DB_GET_APP_PLAYLIST',
+        args: [playlistId, { split: true }],
+        payload: { playlistId, split: true },
+    },
+    {
+        operation: 'DB_GET_APP_PLAYLIST',
+        args: [playlistId, { split: false }],
+        payload: { playlistId },
+    },
+    {
         operation: 'DB_GET_APP_PLAYLIST_FAVORITE_CHANNELS',
+        args: [playlistId],
+        payload: { playlistId },
+    },
+    {
+        operation: 'DB_GET_M3U_FAVORITES_DOCUMENT',
         args: [playlistId],
         payload: { playlistId },
     },
@@ -307,6 +365,16 @@ export const workerIpcContractCases: WorkerIpcContractCase[] = [
         },
     },
     {
+        operation: 'DB_RECOVER_XTREAM_CATEGORY_IDS',
+        args: [playlistId, categories, 'live', 'activity-test-instance'],
+        payload: { playlistId, categories, type: 'live' },
+    },
+    {
+        operation: 'DB_READ_STANDALONE_CATEGORY_SELECTION',
+        args: [playlistId, 'live', 'activity-test-instance', 'untrusted-path'],
+        payload: { playlistId, type: 'live' },
+    },
+    {
         operation: 'DB_GET_ALL_CATEGORIES',
         args: [playlistId, 'live'],
         payload: { playlistId, type: 'live' },
@@ -337,9 +405,49 @@ export const workerIpcContractCases: WorkerIpcContractCase[] = [
         payload: { playlistId, type: 'movie' },
     },
     {
+        operation: 'DB_GET_CONTENT',
+        args: [playlistId, 'movie', { text: true }],
+        payload: { playlistId, type: 'movie', text: true },
+    },
+    {
+        // Only the exact request asks the worker for text.
+        operation: 'DB_GET_CONTENT',
+        args: [playlistId, 'movie', { text: 'yes' }],
+        payload: { playlistId, type: 'movie' },
+    },
+    {
+        operation: 'DB_GET_CONTENT',
+        args: [playlistId, 'live', categorySelection],
+        payload: { playlistId, type: 'live', categorySelection },
+    },
+    {
+        operation: 'DB_GET_CONTENT',
+        args: [playlistId, 'live', { ...categorySelection, text: true }],
+        payload: {
+            playlistId,
+            type: 'live',
+            categorySelection: { ...categorySelection, text: true },
+        },
+    },
+    {
+        operation: 'DB_GET_CONTENT_HEAD',
+        args: [playlistId, 'movie', 50],
+        payload: { playlistId, type: 'movie', limit: 50 },
+    },
+    {
         operation: 'DB_GET_GLOBAL_RECENTLY_ADDED',
         args: ['vod', 50, 'xtream'],
         payload: { kind: 'vod', limit: 50, playlistType: 'xtream' },
+    },
+    {
+        operation: 'DB_GET_GLOBAL_RECENTLY_ADDED',
+        args: ['all', 20, 'xtream', categoryPolicy],
+        payload: {
+            kind: 'all',
+            limit: 20,
+            playlistType: 'xtream',
+            categoryPolicy,
+        },
     },
     {
         operation: 'DB_SAVE_CONTENT',
@@ -411,6 +519,54 @@ export const workerIpcContractCases: WorkerIpcContractCase[] = [
         payload: { term: 'news', limit: 25 },
     },
     {
+        operation: 'DB_GET_CATEGORIES',
+        args: [playlistId, 'live', categorySelection],
+        payload: { playlistId, type: 'live', categorySelection },
+    },
+    {
+        operation: 'DB_GET_CONTENT',
+        args: [playlistId, 'live', categorySelection],
+        payload: { playlistId, type: 'live', categorySelection },
+    },
+    {
+        operation: 'DB_SEARCH_CONTENT',
+        args: [playlistId, 'news', ['live'], true, categoryPolicy],
+        payload: {
+            playlistId,
+            searchTerm: 'news',
+            types: ['live'],
+            excludeHidden: true,
+            categoryPolicy,
+        },
+    },
+    {
+        operation: 'DB_GLOBAL_SEARCH',
+        args: [
+            'news',
+            ['live'],
+            true,
+            ['xtream'],
+            { limit: 40, ...categoryPolicy },
+        ],
+        payload: {
+            searchTerm: 'news',
+            types: ['live'],
+            excludeHidden: true,
+            sources: ['xtream'],
+            options: { limit: 40, ...categoryPolicy },
+        },
+    },
+    {
+        operation: 'DB_SEARCH_CONTENT',
+        args: [playlistId, 'synthetic', ['movie']],
+        payload: {
+            playlistId,
+            searchTerm: 'synthetic',
+            types: ['movie'],
+            excludeHidden: false,
+        },
+    },
+    {
         operation: 'DB_SEARCH_CONTENT',
         args: [playlistId, 'matrix', ['movie'], true],
         payload: {
@@ -455,6 +611,17 @@ export const workerIpcContractCases: WorkerIpcContractCase[] = [
             operationId,
             contentTypes: ['live'],
             startupCondition,
+        },
+        forwardsEvents: true,
+    },
+    {
+        operation: 'DB_DELETE_XTREAM_CONTENT',
+        args: [playlistId, operationId, ['movie'], undefined, true],
+        payload: {
+            playlistId,
+            operationId,
+            contentTypes: ['movie'],
+            retainRows: true,
         },
         forwardsEvents: true,
     },
@@ -692,5 +859,38 @@ export const workerIpcContractCases: WorkerIpcContractCase[] = [
         operation: 'DB_CLEAR_VOD_SOURCE_PIN',
         args: [vodSourceMatchKeys],
         payload: { matchKeys: vodSourceMatchKeys },
+    },
+    {
+        operation: 'DB_GET_STALKER_CATALOG_STATE',
+        args: ['playlist-1'],
+        payload: { playlistId: 'playlist-1' },
+    },
+    {
+        operation: 'DB_SAVE_STALKER_CATALOG_PAGE',
+        args: ['playlist-1', stalkerCatalogPage],
+        payload: { playlistId: 'playlist-1', page: stalkerCatalogPage },
+    },
+    {
+        operation: 'DB_CLEAR_STALKER_CATALOG',
+        args: ['playlist-1'],
+        payload: { playlistId: 'playlist-1' },
+    },
+    {
+        operation: 'DB_SEARCH_STALKER_CATALOG',
+        args: ['playlist-1', { type: 'vod', term: 'matrix', page: 1 }],
+        payload: {
+            playlistId: 'playlist-1',
+            query: { type: 'vod', term: 'matrix', page: 1 },
+        },
+    },
+    {
+        operation: 'DB_GET_STALKER_CATALOG_GENRES',
+        args: ['playlist-1', stalkerCatalogGenreQuery],
+        payload: { playlistId: 'playlist-1', query: stalkerCatalogGenreQuery },
+    },
+    {
+        operation: 'DB_GET_STALKER_CATALOG_ITEM',
+        args: ['playlist-1', 'vod', '42'],
+        payload: { playlistId: 'playlist-1', type: 'vod', providerId: '42' },
     },
 ];

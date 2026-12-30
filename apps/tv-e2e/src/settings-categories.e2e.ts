@@ -12,6 +12,7 @@ import {
     start,
     xtream,
 } from './helpers';
+import { seed as seedLibrary } from './profile-picker-fixture';
 
 test('categories retain drafts and save only their own field across relaunch', async ({
     page,
@@ -426,6 +427,11 @@ for (const [width, height] of [
         await chooseTv(page, 'Home composition', 'shelf');
         await expect(layout).toHaveAttribute('data-value', 'shelf');
         await expect(layout).toBeFocused();
+        // Theme sits between the composition and Save.
+        await page.keyboard.press('ArrowDown');
+        await expect(
+            page.getByRole('combobox', { name: 'Theme', exact: true })
+        ).toBeFocused();
         await page.keyboard.press('ArrowRight');
         await expect(
             page.getByRole('button', { name: 'Save settings', exact: true })
@@ -531,6 +537,35 @@ test('remote OK toggles the programme checkbox and saves only through Save', asy
     await expect(checkbox).not.toBeChecked();
 });
 
+test('remote reveals both ends of an overflowing library action row inside its own pane', async ({
+    page,
+}) => {
+    await seedLibrary(page, false);
+    await nav(page, 'Settings');
+    await page.setViewportSize({ width: 600, height: 720 });
+    const category = page.getByRole('tab', { name: /Library & sync/ });
+    await category.focus();
+    const panel = page.getByRole('tabpanel');
+    const refresh = panel.getByRole('button', { name: 'Refresh library now' });
+    const disconnect = panel.getByRole('button', {
+        name: 'Disconnect library',
+    });
+    await expect(refresh).toBeEnabled();
+    await refresh.focus();
+    await expect(refresh).toBeInViewport({ ratio: 0.99 });
+    await expect(disconnect).not.toBeInViewport({ ratio: 0.99 });
+
+    await page.keyboard.press('ArrowRight');
+    await expect(disconnect).toBeFocused();
+    await expect(disconnect).toBeInViewport({ ratio: 0.99 });
+    expect(await panel.evaluate((pane) => pane.scrollLeft)).toBeGreaterThan(0);
+    await page.keyboard.press('ArrowUp');
+    await expect(refresh).toBeFocused();
+    await expect(refresh).toBeInViewport({ ratio: 0.99 });
+    await expect(category).toHaveAttribute('aria-selected', 'true');
+    await expect(page.locator('main')).toHaveJSProperty('scrollLeft', 0);
+});
+
 test('Down at the last panel control scrolls the remaining help without changing category', async ({
     page,
 }) => {
@@ -549,4 +584,46 @@ test('Down at the last panel control scrolls the remaining help without changing
     await expect(
         page.getByRole('tab', { name: 'Connection', exact: false })
     ).toHaveAttribute('aria-selected', 'true');
+});
+
+test('the header carries phone setup and a panel starts without a divider', async ({
+    page,
+}) => {
+    await start(page);
+    await fillTvField(page.getByLabel('IPTVnator backend URL'), backend);
+    await page.getByRole('button', { name: 'Check and connect' }).click();
+    await expect(page.locator('.connection-status')).toHaveText('Connected');
+    await nav(page, 'Settings');
+    const header = page.locator('main > .settings-screen > .page-header');
+    await expect(
+        header.getByRole('heading', { name: 'Settings' })
+    ).toBeVisible();
+    const phone = header.getByRole('button', {
+        name: 'Set up from phone',
+        exact: true,
+    });
+    await expect(phone).toBeVisible();
+    await expect(page.locator('main .page-header')).toHaveCount(1);
+    await expect(
+        page.getByText('Choose a category to adjust settings.')
+    ).toHaveCount(0);
+    await expect(page.locator('.side-caption')).toHaveCount(0);
+
+    await page.getByRole('tab', { name: 'Appearance', exact: false }).click();
+    const form = page.getByRole('tabpanel').locator('.source-form');
+    await expect(form).toHaveCSS('border-top-width', '0px');
+    await expect(form).toHaveCSS('padding-top', '0px');
+    await expect(page.getByRole('tabpanel')).toHaveCSS(
+        'border-top-left-radius',
+        '24px'
+    );
+    await expect(form.locator('.tv-select').first()).toContainText('Cinema');
+    await expect(form.locator('.tv-select').first()).not.toContainText('·');
+
+    const first = page.getByRole('tab', { name: 'Connection', exact: false });
+    await first.focus();
+    await page.keyboard.press('ArrowUp');
+    await expect(phone).toBeFocused();
+    await page.keyboard.press('ArrowDown');
+    await expect(page.locator('.settings-screen :focus')).toHaveCount(1);
 });

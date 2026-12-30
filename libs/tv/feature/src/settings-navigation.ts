@@ -4,8 +4,9 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import type { JSX } from 'preact';
 
 export const settingsCategories = [
-    ['connection', 'Connection', 'Home server & diagnostics'],
-    ['library', 'Library & sync', 'Shared sources'],
+    ['connection', 'Connection', 'Server address and connection check'],
+    ['library', 'Library & sync', 'Pair TV and choose what syncs'],
+    ['categories', 'Category selections', 'Source defaults & your profile'],
     ['appearance', 'Appearance', 'Home composition'],
     ['epg', 'Programme guide', 'Provider schedules'],
     ['playback', 'Playback', 'Autoplay next episode'],
@@ -42,6 +43,60 @@ function available(element: HTMLElement): boolean {
     return true;
 }
 
+/** Chrome 53 ignores focus({preventScroll:true}). Restore containing scroll
+ * positions, then reveal the target only inside its owning settings pane. */
+function focusSetting(target: HTMLElement | undefined | null) {
+    if (!target) return;
+    const positions: { element: HTMLElement; top: number; left: number }[] = [];
+    for (
+        let element = target.parentElement;
+        element;
+        element = element.parentElement
+    )
+        positions.push({
+            element,
+            top: element.scrollTop,
+            left: element.scrollLeft,
+        });
+    target.focus({ preventScroll: true });
+    for (const { element, top, left } of positions) {
+        if (element.scrollTop !== top) element.scrollTop = top;
+        if (element.scrollLeft !== left) element.scrollLeft = left;
+    }
+    const owner = target.closest<HTMLElement>(
+        '[data-settings-panel],.settings-categories'
+    );
+    if (!owner || owner === target) return;
+    const bounds = owner.getBoundingClientRect();
+    const rect = target.getBoundingClientRect();
+    const top = bounds.top + owner.clientTop;
+    const bottom = top + owner.clientHeight;
+    const left = bounds.left + owner.clientLeft;
+    const right = left + owner.clientWidth;
+    if (rect.top < top) owner.scrollTop += rect.top - top;
+    else if (rect.bottom > bottom) owner.scrollTop += rect.bottom - bottom;
+    if (rect.left < left) owner.scrollLeft += rect.left - left;
+    else if (rect.right > right) owner.scrollLeft += rect.right - right;
+}
+/** Above the first category sits the header's phone setup. */
+function focusCategoryNeighbour(
+    root: HTMLElement | null,
+    current: SettingsCategory,
+    step: -1 | 1
+) {
+    const index = settingsCategories.findIndex(([id]) => id === current);
+    const next = settingsCategories[index + step];
+    const focusKey = next
+        ? `settings:${next[0]}`
+        : step < 0
+          ? 'phone-start'
+          : undefined;
+    const target = focusKey
+        ? root?.querySelector<HTMLElement>(`[data-focus="${focusKey}"]`)
+        : undefined;
+    if (target && available(target)) focusSetting(target);
+}
+
 export function useSettingsNavigation(memory: SettingsMemory) {
     const [category, setCategory] = useState(memory.category);
     const root = useRef<HTMLDivElement>(null);
@@ -61,17 +116,20 @@ export function useSettingsNavigation(memory: SettingsMemory) {
         ).filter(available);
     const enter = () => {
         const candidates = controls();
-        (
+        focusSetting(
             candidates.find(
                 (element) =>
                     element.dataset.focus === memory.controls[memory.category]
             ) ??
-            candidates[0] ??
-            panel()
-        )?.focus();
+                candidates[0] ??
+                panel()
+        );
     };
     useLayoutEffect(() => {
-        if (panel()) panel()!.scrollTop = memory.scroll[category] ?? 0;
+        const selected = root.current?.querySelector<HTMLElement>(
+            '#settings-panel-' + category
+        );
+        if (selected) selected.scrollTop = memory.scroll[category] ?? 0;
     }, [category, memory]);
     useEffect(() => {
         const frame = requestAnimationFrame(() => {
@@ -82,7 +140,7 @@ export function useSettingsNavigation(memory: SettingsMemory) {
                 (element) =>
                     element.dataset.focus === memory.focus && available(element)
             );
-            (target ?? categoryButton())?.focus();
+            focusSetting(target ?? categoryButton());
         });
         return () => cancelAnimationFrame(frame);
     }, [memory]);
@@ -118,7 +176,7 @@ export function useSettingsNavigation(memory: SettingsMemory) {
         ) {
             event.preventDefault();
             event.stopPropagation();
-            categoryButton()?.focus();
+            focusSetting(categoryButton());
         } else if (
             inPanel &&
             key === 'Enter' &&
@@ -145,8 +203,7 @@ export function useSettingsNavigation(memory: SettingsMemory) {
             const index = candidates.indexOf(target);
             const next = candidates[index + (key === 'ArrowUp' ? -1 : 1)];
             if (next) {
-                next.focus();
-                next.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+                focusSetting(next);
             } else if (key === 'ArrowUp' || key === 'ArrowDown') {
                 const owner = panel();
                 const before = owner?.scrollTop ?? 0;
@@ -158,7 +215,9 @@ export function useSettingsNavigation(memory: SettingsMemory) {
                 const phone = root.current?.querySelector<HTMLElement>(
                     '[data-focus="phone-start"]'
                 );
-                (phone && available(phone) ? phone : categoryButton())?.focus();
+                focusSetting(
+                    phone && available(phone) ? phone : categoryButton()
+                );
             }
         } else if (
             target.closest('.settings-categories') &&
@@ -166,17 +225,11 @@ export function useSettingsNavigation(memory: SettingsMemory) {
         ) {
             event.preventDefault();
             event.stopPropagation();
-            const index = settingsCategories.findIndex(
-                ([id]) => id === memory.category
+            focusCategoryNeighbour(
+                root.current,
+                memory.category,
+                key === 'ArrowUp' ? -1 : 1
             );
-            const next =
-                settingsCategories[index + (key === 'ArrowUp' ? -1 : 1)];
-            if (next)
-                root.current
-                    ?.querySelector<HTMLElement>(
-                        `[data-focus="settings:${next[0]}"]`
-                    )
-                    ?.focus();
         } else if (
             target.closest('.settings-categories') &&
             (key === 'ArrowRight' || key === 'Enter')

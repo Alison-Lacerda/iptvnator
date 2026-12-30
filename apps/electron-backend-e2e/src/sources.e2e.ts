@@ -110,7 +110,7 @@ test.describe('Electron Sources View', () => {
             await expect(
                 dialog.getByRole('button', { name: 'Save', exact: true })
             ).toBeDisabled();
-            await expect(dialog.locator('mat-error')).toHaveText(
+            await expect(dialog.locator('.app-field__error')).toHaveText(
                 'Enter a password.'
             );
             await dialog
@@ -179,7 +179,7 @@ test.describe('Electron Sources View', () => {
             );
             expect(saved?.serverUrl).toBe(liveFormatMock);
             await refreshSource(page, title, { confirm: true });
-            // Xtream refresh leaves Sources to re-import the catalog.
+            // Xtream refresh opens the source once its catalog is replaced.
             await waitForXtreamCatalog(page);
             const refreshed = await waitForPortalDebugEvent(page, {
                 provider: 'xtream',
@@ -703,14 +703,14 @@ https://streams.example.test/url-omega.m3u8
                 })
             ).toHaveCount(0);
             await app.mainWindow.screenshot({
-                path: '/tmp/iptvnator-source-cleanup-light.png',
+                path: test.info().outputPath('iptvnator-source-cleanup-light.png'),
                 animations: 'disabled',
             });
             await app.mainWindow.evaluate(() =>
                 document.body.classList.add('dark-theme')
             );
             await app.mainWindow.screenshot({
-                path: '/tmp/iptvnator-source-cleanup-dark.png',
+                path: test.info().outputPath('iptvnator-source-cleanup-dark.png'),
                 animations: 'disabled',
             });
             await dialog

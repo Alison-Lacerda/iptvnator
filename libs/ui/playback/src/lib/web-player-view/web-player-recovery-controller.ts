@@ -5,17 +5,21 @@ import {
     type Signal,
     type WritableSignal,
 } from '@angular/core';
-import type {
-    PlaybackDiagnostic,
+import {
+    InlinePlaybackPlayer,
+    type PlaybackDiagnostic,
     PlaybackDiagnosticCode,
-    PlaybackFallbackRequest,
-    PlaybackRecommendationTarget,
+    type PlaybackFallbackRequest,
+    type PlaybackRecommendationTarget,
 } from '@iptvnator/playback/util';
 import {
     VideoPlayer,
     type EmbeddedMpvSession,
     type ResolvedPortalPlayback,
 } from '@iptvnator/shared/interfaces';
+import { supportsScopedStreamRequests } from './electron-stream-headers.service';
+import { recentMediaFailure } from './stream-head-reader';
+import { isLocalStreamProxy } from './web-stream-proxy.service';
 import type { ExternalPlaybackRecoveryCoordinator } from './external-playback-recovery-coordinator';
 import type {
     PlaybackBinding,
@@ -23,6 +27,7 @@ import type {
 } from './playback-recovery-session';
 import type { WebPlayerApplicationHandoffCoordinator } from './web-player-application-handoff';
 import type { WebPlayerApplicationToken } from './web-player-application-state';
+import { WebPlayerCrossOriginRetry } from './web-player-cross-origin-retry';
 import { createWebPlayerRecommendations } from './web-player-recovery-policy';
 
 export interface WebPlayerRecoveryControllerDeps {
@@ -36,8 +41,12 @@ export interface WebPlayerRecoveryControllerDeps {
     readonly selectedPlayer: Signal<VideoPlayer>;
     readonly reloadToken: WritableSignal<number>;
     readonly playbackApplicationToken: Signal<WebPlayerApplicationToken>;
-    readonly embeddedSession: () =>
-        Pick<EmbeddedMpvSession, 'id' | 'reconnect'> | null | undefined;
+    readonly embeddedPlayer: () =>
+        | {
+              session(): Pick<EmbeddedMpvSession, 'id' | 'reconnect'> | null;
+              startOver(): void;
+          }
+        | undefined;
     readonly resolvedPlayback: Signal<ResolvedPortalPlayback>;
     readonly resolvedIsLive: Signal<boolean>;
     readonly playbackExternallyTransferable: Signal<boolean>;
@@ -49,7 +58,7 @@ export interface WebPlayerRecoveryControllerDeps {
      */
     readonly tryFormatRecovery?: (
         issue: PlaybackDiagnostic,
-        reportOriginal: () => void
+        reportOriginal: (issue: PlaybackDiagnostic) => void
     ) => boolean | 'deferred';
     readonly emitPlaybackFailed: (code: PlaybackDiagnosticCode) => void;
     readonly emitExternalFallbackRequested: (
@@ -76,8 +85,13 @@ export class WebPlayerRecoveryController {
         void this.deps.reloadToken();
         return Symbol();
     });
+    /** The engine playing now: the saved one, a pinned one or a recovery's. */
+    get selectedPlayer(): Signal<VideoPlayer> {
+        return this.deps.selectedPlayer;
+    }
     private readonly diagnosticOwnerToken =
         signal<WebPlayerApplicationToken | null>(null);
+    private renewedProxy = false;
     private playbackState?: {
         token: WebPlayerApplicationToken;
         ended: boolean;
@@ -109,13 +123,24 @@ export class WebPlayerRecoveryController {
         });
     });
 
-    constructor(private readonly deps: WebPlayerRecoveryControllerDeps) {}
+    readonly crossOriginRetry: WebPlayerCrossOriginRetry;
+
+    constructor(private readonly deps: WebPlayerRecoveryControllerDeps) {
+        this.crossOriginRetry = new WebPlayerCrossOriginRetry({
+            supported: supportsScopedStreamRequests,
+            playback: deps.resolvedPlayback,
+            isLive: deps.resolvedIsLive,
+            sessionKey: deps.playbackSessionKey,
+            player: deps.selectedPlayer,
+            reload: () => deps.reloadToken.update((value) => value + 1),
+        });
+    }
 
     recordTimeUpdate(
         token: WebPlayerApplicationToken,
         playing?: boolean
     ): boolean {
-        const embedded = this.deps.embeddedSession();
+        const embedded = this.deps.embeddedPlayer()?.session();
         if (embedded?.reconnect) this.recordEnd(token);
         if (!playing || embedded?.reconnect) return false;
         const embeddedId = embedded?.id;
@@ -144,7 +169,7 @@ export class WebPlayerRecoveryController {
     }
 
     readonly hasStartedPlayback = (): boolean => {
-        const embedded = this.deps.embeddedSession();
+        const embedded = this.deps.embeddedPlayer()?.session();
         const token = this.deps.playbackApplicationToken();
         if (embedded?.reconnect) this.recordEnd(token);
         return (
@@ -215,13 +240,41 @@ export class WebPlayerRecoveryController {
             this.clearDiagnostic();
             return;
         }
-        const format = this.deps.tryFormatRecovery?.(issue, () =>
-            this.handlePlaybackIssue(issue, binding)
+        if (issue.source === 'native' && isLocalStreamProxy(issue.sourceUrl)) {
+            const status =
+                issue.httpStatus ?? recentMediaFailure(issue.sourceUrl);
+            if (status && status >= 400 && status <= 599) {
+                issue = {
+                    ...issue,
+                    code: PlaybackDiagnosticCode.NetworkError,
+                    httpStatus: status,
+                };
+                // A provider can also return 404 after the first frames.
+                // Allow one renewal until a user retry or a different movie.
+                const playback = this.deps.resolvedPlayback();
+                if (
+                    (status === 404 || status === 410) &&
+                    !this.renewedProxy &&
+                    this.hasStartedPlayback() &&
+                    !this.deps.resolvedIsLive() &&
+                    !playback.drm &&
+                    !playback.requiresFreshStreamUrl &&
+                    recoverySession.beginRetry()
+                ) {
+                    this.renewedProxy = true;
+                    this.recordEnd(this.deps.playbackApplicationToken());
+                    this.deps.reloadToken.update((value) => value + 1);
+                    return;
+                }
+            }
+        }
+        const format = this.deps.tryFormatRecovery?.(issue, (failure) =>
+            this.handlePlaybackIssue(failure, binding)
         );
         if (format === 'deferred') {
             return;
         }
-        if (format) {
+        if (format || this.crossOriginRetry.tryRetry(issue)) {
             applicationHandoff.invalidate();
             recoverySession.clearPlaybackBinding();
             this.clearDiagnostic();
@@ -272,10 +325,44 @@ export class WebPlayerRecoveryController {
         recoverySession.beginPlayerSwitch(target, this.deps.resolvedIsLive());
     }
 
+    /** False once hls.js has failed here: sound alone beats a switch loop. */
+    canSwitchToHlsJs(): boolean {
+        return !this.deps.recoverySession
+            .attemptedTargets()
+            .has(InlinePlaybackPlayer.Html5);
+    }
+
+    /**
+     * Leaves Video.js for a stream it can only play without its picture
+     * (#2601). Video.js counts as attempted, so a later failure of hls.js
+     * does not recommend going back to it.
+     */
+    switchToHlsJs(binding: PlaybackBinding): void {
+        const { recoverySession, resolvedIsLive } = this.deps;
+        if (!recoverySession.recordFailure(binding)) return;
+        this.clearDiagnostic();
+        recoverySession.beginPlayerSwitch(
+            InlinePlaybackPlayer.Html5,
+            resolvedIsLive()
+        );
+    }
+
+    /** Plays the current movie or episode again from its first second. */
+    startOver(retryWeb: () => void): void {
+        this.deps.recoverySession.startOver();
+        const embedded = this.deps.embeddedPlayer();
+        if (embedded) {
+            embedded.startOver();
+            return;
+        }
+        retryWeb();
+    }
+
     retryPlayback(): void {
         if (!this.deps.recoverySession.beginRetry()) {
             return;
         }
+        this.renewedProxy = false;
         this.deps.reloadToken.update((value) => value + 1);
     }
 
@@ -285,6 +372,7 @@ export class WebPlayerRecoveryController {
         if (
             untracked(() => this.deps.recoverySession.syncSession(sessionKey))
         ) {
+            this.renewedProxy = false;
             this.clearDiagnostic();
         }
     }

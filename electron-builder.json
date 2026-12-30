@@ -38,7 +38,11 @@
         {
             "from": "dist/apps/web-backend",
             "to": "hosted-backend",
-            "filter": ["main.cjs", "tv-setup/**/*"]
+            "filter": [
+                "main.cjs",
+                "app/storage/catalogue-index.worker.cjs",
+                "tv-setup/**/*"
+            ]
         },
         {
             "from": "dist/apps/hosted-pwa/browser",
@@ -51,6 +55,7 @@
         "!**/*.map"
     ],
     "asarUnpack": [
+        "**/app/storage/catalogue-index.worker.cjs",
         "**/better-sqlite3/**",
         "**/bindings/**",
         "**/file-uri-to-path/**",
@@ -92,7 +97,7 @@
         "icon": "apps/web/src/assets/icons/favicon.icns"
     },
     "linux": {
-        "category": "Video",
+        "category": "AudioVideo;Video",
         "executableName": "iptvnator",
         "executableArgs": ["--ozone-platform=x11"],
         "target": [
@@ -124,6 +129,9 @@
         "artifactName": "${name}-${version}-${os}-${arch}.${ext}",
         "icon": "apps/web/src/assets/icons"
     },
+    "toolsets": {
+        "appimage": "1.0.3"
+    },
     "appImage": {
         "desktop": {
             "entry": {
@@ -136,10 +144,10 @@
     "flatpak": {
         "branch": "stable",
         "runtime": "org.freedesktop.Platform",
-        "runtimeVersion": "24.08",
+        "runtimeVersion": "26.08",
         "sdk": "org.freedesktop.Sdk",
         "base": "org.electronjs.Electron2.BaseApp",
-        "baseVersion": "24.08",
+        "baseVersion": "26.08",
         "finishArgs": [
             "--socket=wayland",
             "--socket=x11",
@@ -153,7 +161,7 @@
         ],
         "files": [
             [
-                "apps/electron-backend/linux/com.fourgray.iptvnator.metainfo.xml",
+                "dist/packaging/com.fourgray.iptvnator.metainfo.xml",
                 "/share/metainfo/com.fourgray.iptvnator.metainfo.xml"
             ]
         ]
@@ -167,6 +175,7 @@
         "executableArgs": ["--ozone-platform=x11"],
         "plugs": [
             "default",
+            "screen-inhibit-control",
             {
                 "graphics-core22": {
                     "interface": "content",
